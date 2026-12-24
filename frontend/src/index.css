@@ -1551,6 +1551,12 @@ html, body, #root {
   }
 }
 
+.wall-align-btn.active {
+  background: var(--accent-subtle);
+  border-color: rgba(229, 161, 61, 0.5);
+  color: var(--accent);
+}
+
 /* Delete Action */
 .inspector-footer {
   padding: 10px 14px 12px;

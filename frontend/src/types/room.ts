@@ -4,6 +4,12 @@ export type MeasurementUnit = 'metric' | 'imperial';
 
 export type RoomShapeType = 'rectangle' | 'custom_polygon';
 
+export type PlacementType = 'floor' | 'wall' | 'surface';
+
+export type BoxWallId = 'front' | 'back' | 'left' | 'right';
+
+export type WallAttachmentId = BoxWallId | number;
+
 export interface DoorConfig {
   wall: 'front' | 'back' | 'left' | 'right';
   position: number; // Center position / metric offset along the selected wall
@@ -38,6 +44,11 @@ export interface FurnitureItem {
   materialPreset?: string;
   meshSource?: 'template' | 'reconstruction';
   placement?: 'floor' | 'wall';
+  placementType?: PlacementType;
+  isRug?: boolean;
+  supportsStacking?: boolean;
+  parentId?: string | null;
+  attachedWall?: WallAttachmentId;
 }
 
 export interface DetectionReviewItem {

@@ -16,7 +16,16 @@ import { FloorGrid } from './FloorGrid';
 import { FurnitureItem } from './FurnitureItem';
 import { useRoomStore } from '../../store/roomStore';
 import type { RoomDimensions } from '../../types/room';
-import { GRID_SNAP_M, clampToPolygon } from '../../utils/geometry';
+import { getTemplateById, resolveItemPlacementMeta } from '../../catalog/furnitureCatalog';
+import {
+  GRID_SNAP_M,
+  clampToPolygon,
+  findSupportingSurfaceAtRay,
+  getSupportingParents,
+  getSupportingSurfaceTopY,
+  raycastInteriorWallSegments,
+  wallCoordsToWorld,
+} from '../../utils/geometry';
 
 function Loader() {
   const { progress } = useProgress();
@@ -152,7 +161,7 @@ function CanvasDropHandler() {
   useEffect(() => {
     const canvasEl = gl.domElement;
 
-    const projectToFloor = (e: DragEvent): [number, number] | null => {
+    const buildDropRay = (e: DragEvent) => {
       const rect = canvasEl.getBoundingClientRect();
       const mouse = new THREE.Vector2(
         ((e.clientX - rect.left) / rect.width) * 2 - 1,
@@ -160,6 +169,11 @@ function CanvasDropHandler() {
       );
       const raycaster = new THREE.Raycaster();
       raycaster.setFromCamera(mouse, camera);
+      return raycaster;
+    };
+
+    const projectToFloor = (e: DragEvent): [number, number] | null => {
+      const raycaster = buildDropRay(e);
       const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
       const intersection = new THREE.Vector3();
       if (!raycaster.ray.intersectPlane(groundPlane, intersection)) return null;
@@ -202,6 +216,50 @@ function CanvasDropHandler() {
 
       if (!templateId) return;
 
+      const template = getTemplateById(templateId);
+      const raycaster = buildDropRay(e);
+      const { origin, direction } = raycaster.ray;
+      const rayOrigin: [number, number, number] = [origin.x, origin.y, origin.z];
+      const rayDir: [number, number, number] = [direction.x, direction.y, direction.z];
+
+      // 1. Wall-mounted drop: attach directly to the hit interior wall
+      if (template?.placementType === 'wall') {
+        const wallHit = raycastInteriorWallSegments(rayOrigin, rayDir, dimensions);
+        if (wallHit) {
+          const pos = wallCoordsToWorld(
+            wallHit.segment,
+            wallHit.u,
+            template.defaultMountHeight ?? wallHit.y,
+            template.defaultDimensions[2],
+          );
+          addFurnitureItem(templateId, pos, { attachedWall: wallHit.segment.id });
+          return;
+        }
+        const floorPt = projectToFloor(e);
+        addFurnitureItem(
+          templateId,
+          floorPt ? [floorPt[0], template.defaultMountHeight ?? 1.45, floorPt[1]] : undefined,
+        );
+        return;
+      }
+
+      // 2. Stackable surface drop: snap onto any supporting tabletop under the cursor
+      if (template?.placementType === 'surface') {
+        const existing = useRoomStore.getState().manifest?.furniture ?? [];
+        const supportingParents = getSupportingParents(existing);
+        const surfaceHit = findSupportingSurfaceAtRay(rayOrigin, rayDir, supportingParents);
+        if (surfaceHit) {
+          const topY = getSupportingSurfaceTopY(surfaceHit.parent);
+          addFurnitureItem(
+            templateId,
+            [surfaceHit.hitXZ[0], topY, surfaceHit.hitXZ[1]],
+            { parentId: surfaceHit.parent.id },
+          );
+          return;
+        }
+      }
+
+      // 3. Floor item drop
       const pt = projectToFloor(e);
       if (pt) {
         addFurnitureItem(templateId, [pt[0], 0, pt[1]]);
@@ -247,7 +305,7 @@ function SceneExporterBridge() {
 
 /**
  * Global keyboard shortcuts for furniture editing & undo/redo:
- * - R / E: Rotate +15° | Shift+R / Q: Rotate -15°
+ * - R / E: Rotate +15° | Shift+R / Q: Rotate -15° (floor & surface items)
  * - Delete / Backspace: Remove selected item
  * - Escape: Deselect item
  * - Ctrl+Z / Cmd+Z: Undo | Ctrl+Y / Ctrl+Shift+Z / Cmd+Shift+Z: Redo
@@ -255,7 +313,6 @@ function SceneExporterBridge() {
 function useStudioKeyboardShortcuts() {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Yield to 2D Floorplan Editor modal when open
       if (document.querySelector('.fp-modal-backdrop')) return;
 
       const active = document.activeElement as HTMLElement | null;
@@ -268,7 +325,6 @@ function useStudioKeyboardShortcuts() {
             (active as HTMLInputElement).type,
           ));
 
-      // Escape: blur focused text input first, otherwise deselect selected item
       if (e.key === 'Escape') {
         if (isTextInput && active) {
           active.blur();
@@ -286,7 +342,6 @@ function useStudioKeyboardShortcuts() {
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
 
-      // Undo / Redo (global — works even when nothing is selected)
       if (mod && key === 'z') {
         e.preventDefault();
         if (e.shiftKey) {
@@ -303,7 +358,6 @@ function useStudioKeyboardShortcuts() {
         return;
       }
 
-      // Selection-only shortcuts below
       if (mod || e.altKey) return;
 
       const state = useRoomStore.getState();
@@ -313,14 +367,16 @@ function useStudioKeyboardShortcuts() {
       const selectedItem = manifest.furniture.find((f) => f.id === selectedId);
       if (!selectedItem) return;
 
-      // Delete / Backspace: Remove selected item
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
         state.removeFurnitureItem(selectedId);
         return;
       }
 
-      // Rotate +15° (R or E) / -15° (Shift+R or Q)
+      // Wall-mounted items always stay oriented flush inward from their attached wall
+      const meta = resolveItemPlacementMeta(selectedItem);
+      if (meta.placementType === 'wall') return;
+
       const step = Math.PI / 12; // 15°
       const isR = key === 'r' || e.code === 'KeyR';
       const isE = key === 'e' || e.code === 'KeyE';

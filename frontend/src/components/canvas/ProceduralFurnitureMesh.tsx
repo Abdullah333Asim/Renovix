@@ -259,6 +259,22 @@ export function ProceduralFurnitureMesh({
     );
   }
 
+  // Floating Wall Shelf
+  if (templateKey.includes('wall_shelf')) {
+    return (
+      <group position={[0, 0, 0]}>
+        {/* Main Shelf Plank */}
+        <mesh position={[0, 0, 0]} material={primaryMaterial} castShadow receiveShadow>
+          <boxGeometry args={[W, H, D]} />
+        </mesh>
+        {/* Subtle Back Mounting Rail */}
+        <mesh position={[0, -H * 0.2, -D * 0.45]} material={accentMaterial}>
+          <boxGeometry args={[W * 0.88, H * 0.5, 0.015]} />
+        </mesh>
+      </group>
+    );
+  }
+
   // Minimalist Wall Clock
   if (templateKey.includes('wall_clock')) {
     const r = Math.min(W, H) / 2;
@@ -483,6 +499,32 @@ export function ProceduralFurnitureMesh({
             castShadow
           >
             <boxGeometry args={[0.07, blade.h, 0.012]} />
+          </mesh>
+        ))}
+      </group>
+    );
+  }
+
+  // Compact Tabletop Plant
+  if (templateKey.includes('plant_table')) {
+    const potH = H * 0.42;
+    const potR = Math.min(W, D) * 0.36;
+    return (
+      <group position={[0, 0, 0]}>
+        <mesh position={[0, potH / 2, 0]} material={primaryMaterial} castShadow receiveShadow>
+          <cylinderGeometry args={[potR, potR * 0.82, potH, 20]} />
+        </mesh>
+        <mesh position={[0, potH * 0.94, 0]} material={soilMaterial}>
+          <cylinderGeometry args={[potR * 0.9, potR * 0.9, 0.015, 16]} />
+        </mesh>
+        {[
+          { x: 0, y: potH + H * 0.24, z: 0, r: potR * 0.72 },
+          { x: potR * 0.45, y: potH + H * 0.16, z: potR * 0.2, r: potR * 0.52 },
+          { x: -potR * 0.42, y: potH + H * 0.18, z: -potR * 0.18, r: potR * 0.54 },
+          { x: -potR * 0.15, y: potH + H * 0.14, z: potR * 0.44, r: potR * 0.48 },
+        ].map((l, i) => (
+          <mesh key={i} position={[l.x, l.y, l.z]} material={foliageMaterial} castShadow>
+            <sphereGeometry args={[l.r, 10, 10]} />
           </mesh>
         ))}
       </group>

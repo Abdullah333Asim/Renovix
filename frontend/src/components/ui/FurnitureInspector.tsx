@@ -2,10 +2,25 @@ import { useMemo } from 'react';
 import { ArrowLeft, RotateCw, RotateCcw, Trash2, Check } from 'lucide-react';
 import { useRoomStore } from '../../store/roomStore';
 import {
+  CATALOG_ITEMS,
   getTemplatesForCategory,
   MATERIAL_PRESETS,
+  resolveItemPlacementMeta,
 } from '../../catalog/furnitureCatalog';
-import { WALL_CLEARANCE_M, getRotatedHalfExtents } from '../../utils/geometry';
+import {
+  WALL_CLEARANCE_M,
+  getRoomWallSegments,
+  getRotatedHalfExtents,
+  getWallMountHeightBounds,
+} from '../../utils/geometry';
+import type { BoxWallId, WallAttachmentId } from '../../types/room';
+
+const BOX_WALL_OPTIONS: { id: BoxWallId; label: string }[] = [
+  { id: 'back', label: 'Back' },
+  { id: 'left', label: 'Left' },
+  { id: 'right', label: 'Right' },
+  { id: 'front', label: 'Front' },
+];
 
 export function FurnitureInspector() {
   const {
@@ -25,7 +40,23 @@ export function FurnitureInspector() {
 
   if (!selectedItem) return null;
 
-  const categoryTemplates = getTemplatesForCategory(selectedItem.label);
+  const placementMeta = resolveItemPlacementMeta(selectedItem);
+  const isWallItem = placementMeta.placementType === 'wall';
+  const isCustomPoly =
+    roomDims.shapeType === 'custom_polygon' &&
+    Boolean(roomDims.polygonVertices && roomDims.polygonVertices.length >= 3);
+  const wallSegments = useMemo(() => getRoomWallSegments(roomDims), [roomDims]);
+
+  // Keep template options compatible with the item's placement type (wall vs floor/surface)
+  const categoryTemplates = useMemo(() => {
+    if (isWallItem) {
+      return CATALOG_ITEMS.filter((t) => t.placementType === 'wall');
+    }
+    const raw = getTemplatesForCategory(selectedItem.label);
+    const filtered = raw.filter((t) => t.placementType !== 'wall');
+    return filtered.length > 0 ? filtered : raw;
+  }, [isWallItem, selectedItem.label]);
+
   const activeTemplateId = selectedItem.templateId || categoryTemplates[0]?.id;
   const activePreset = selectedItem.materialPreset || 'Oak Wood';
   const activePresetMeta = MATERIAL_PRESETS[activePreset];
@@ -33,13 +64,18 @@ export function FurnitureInspector() {
 
   const [w, h, d] = selectedItem.dimensions;
   const rotationDeg = Math.round((((selectedItem.rotationY * 180) / Math.PI) % 360 + 360) % 360);
+  const mountBounds = getWallMountHeightBounds(h, roomDims.heightM);
+
+  const parentItem = selectedItem.parentId
+    ? manifest?.furniture.find((f) => f.id === selectedItem.parentId) ?? null
+    : null;
 
   const handleRotate = (angleDelta: number) => {
     const newRot = (selectedItem.rotationY + angleDelta) % (Math.PI * 2);
     updateFurnitureItem(selectedItem.id, { rotationY: newRot });
   };
 
-  const handleAlignToWall = (wall: 'back' | 'front' | 'left' | 'right') => {
+  const handleAlignToWall = (wall: BoxWallId) => {
     const margin = WALL_CLEARANCE_M + 0.02;
     let newX = selectedItem.position[0];
     let newZ = selectedItem.position[2];
@@ -69,6 +105,20 @@ export function FurnitureInspector() {
     });
   };
 
+  const handleSwitchAttachedWall = (wallId: WallAttachmentId) => {
+    updateFurnitureItem(selectedItem.id, { attachedWall: wallId });
+  };
+
+  const handleMountHeightChange = (nextY: number) => {
+    updateFurnitureItem(
+      selectedItem.id,
+      {
+        position: [selectedItem.position[0], nextY, selectedItem.position[2]],
+      },
+      { recordHistory: false },
+    );
+  };
+
   const handleDelete = () => {
     removeFurnitureItem(selectedItem.id);
   };
@@ -86,7 +136,9 @@ export function FurnitureInspector() {
           <ArrowLeft size={13} aria-hidden="true" />
           <span>Catalog</span>
         </button>
-        <span className="inspector-badge">{selectedItem.label}</span>
+        <span className="inspector-badge">
+          {isWallItem ? 'Wall Mount' : selectedItem.label}
+        </span>
       </div>
 
       <div className="inspector-content">
@@ -110,6 +162,9 @@ export function FurnitureInspector() {
                         templateId: tpl.id,
                         dimensions: tpl.defaultDimensions,
                         meshSource: 'template',
+                        placementType: tpl.placementType,
+                        isRug: tpl.isRug,
+                        supportsStacking: tpl.supportsStacking,
                       });
                     }}
                   >
@@ -216,7 +271,7 @@ export function FurnitureInspector() {
               <input
                 type="range"
                 aria-label="Object width"
-                min="0.30"
+                min="0.20"
                 max="4.00"
                 step="0.05"
                 value={w}
@@ -241,7 +296,7 @@ export function FurnitureInspector() {
               <input
                 type="range"
                 aria-label="Object height"
-                min="0.20"
+                min="0.05"
                 max="3.00"
                 step="0.05"
                 value={h}
@@ -266,9 +321,9 @@ export function FurnitureInspector() {
               <input
                 type="range"
                 aria-label="Object depth"
-                min="0.30"
+                min="0.02"
                 max="4.00"
-                step="0.05"
+                step="0.02"
                 value={d}
                 onPointerDown={pushHistorySnapshot}
                 onChange={(e) => {
@@ -285,67 +340,154 @@ export function FurnitureInspector() {
           </div>
         </section>
 
-        {/* 4. Rotate & Wall Snap */}
-        <section className="inspector-section">
-          <div className="inspector-section-header">
-            <span className="inspector-section-title">Placement</span>
-            <span className="inspector-active-meta font-mono" id="inspector-rotation-deg">
-              {rotationDeg}°
-            </span>
-          </div>
+        {/* 4. Wall Placement Controls OR Floor/Surface Placement Controls */}
+        {isWallItem ? (
+          <section className="inspector-section">
+            <div className="inspector-section-header">
+              <span className="inspector-section-title">Wall Mount</span>
+              <span className="inspector-active-meta font-mono" id="inspector-mount-height">
+                {selectedItem.position[1].toFixed(2)} m
+              </span>
+            </div>
 
-          <div className="quick-actions-row">
-            <button
-              type="button"
-              className="action-btn"
-              onClick={() => handleRotate(-Math.PI / 2)}
-              title="Rotate 90° counter-clockwise"
-            >
-              <RotateCcw size={12} aria-hidden="true" />
-              <span>-90°</span>
-            </button>
-            <button
-              type="button"
-              className="action-btn"
-              onClick={() => handleRotate(Math.PI / 2)}
-              title="Rotate 90° clockwise"
-            >
-              <RotateCw size={12} aria-hidden="true" />
-              <span>+90°</span>
-            </button>
-          </div>
+            <div className="slider-row">
+              <div className="slider-meta">
+                <span className="dim-axis">Mount Height (Y)</span>
+                <span className="dim-val">{selectedItem.position[1].toFixed(2)} m</span>
+              </div>
+              <input
+                type="range"
+                aria-label="Mount height"
+                min={mountBounds.minY}
+                max={mountBounds.maxY}
+                step="0.05"
+                value={selectedItem.position[1]}
+                onPointerDown={pushHistorySnapshot}
+                onChange={(e) => handleMountHeightChange(parseFloat(e.target.value))}
+                className="range-slider"
+              />
+            </div>
 
-          <div className="wall-align-grid" role="group" aria-label="Snap to wall">
-            <button
-              type="button"
-              className="wall-align-btn"
-              onClick={() => handleAlignToWall('back')}
-            >
-              Back
-            </button>
-            <button
-              type="button"
-              className="wall-align-btn"
-              onClick={() => handleAlignToWall('left')}
-            >
-              Left
-            </button>
-            <button
-              type="button"
-              className="wall-align-btn"
-              onClick={() => handleAlignToWall('right')}
-            >
-              Right
-            </button>
-            <button
-              type="button"
-              className="wall-align-btn"
-              onClick={() => handleAlignToWall('front')}
-            >
-              Front
-            </button>
-          </div>
-        </section>
+            {!isCustomPoly ? (
+              <div className="wall-align-grid" role="group" aria-label="Attached wall">
+                {BOX_WALL_OPTIONS.map((opt) => {
+                  const active = selectedItem.attachedWall === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      className={`wall-align-btn ${active ? 'active' : ''}`}
+                      onClick={() => handleSwitchAttachedWall(opt.id)}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="wall-align-grid" role="group" aria-label="Attached wall segment">
+                {wallSegments.map((seg) => {
+                  const active = selectedItem.attachedWall === seg.id;
+                  return (
+                    <button
+                      key={seg.key}
+                      type="button"
+                      aria-pressed={active}
+                      className={`wall-align-btn ${active ? 'active' : ''}`}
+                      onClick={() => handleSwitchAttachedWall(seg.id)}
+                    >
+                      W{typeof seg.id === 'number' ? seg.id + 1 : seg.id}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        ) : (
+          <section className="inspector-section">
+            <div className="inspector-section-header">
+              <span className="inspector-section-title">Placement</span>
+              <span className="inspector-active-meta font-mono" id="inspector-rotation-deg">
+                {rotationDeg}°
+              </span>
+            </div>
+
+            {parentItem && (
+              <div className="control-row-between">
+                <span className="text-[11px] text-stone-400">
+                  Stacked · Y {selectedItem.position[1].toFixed(2)} m
+                </span>
+                <button
+                  type="button"
+                  className="wall-align-btn px-2"
+                  onClick={() =>
+                    updateFurnitureItem(selectedItem.id, {
+                      parentId: null,
+                      position: [selectedItem.position[0], 0, selectedItem.position[2]],
+                    })
+                  }
+                >
+                  Drop to Floor
+                </button>
+              </div>
+            )}
+
+            <div className="quick-actions-row">
+              <button
+                type="button"
+                className="action-btn"
+                onClick={() => handleRotate(-Math.PI / 2)}
+                title="Rotate 90° counter-clockwise"
+              >
+                <RotateCcw size={12} aria-hidden="true" />
+                <span>-90°</span>
+              </button>
+              <button
+                type="button"
+                className="action-btn"
+                onClick={() => handleRotate(Math.PI / 2)}
+                title="Rotate 90° clockwise"
+              >
+                <RotateCw size={12} aria-hidden="true" />
+                <span>+90°</span>
+              </button>
+            </div>
+
+            {!parentItem && (
+              <div className="wall-align-grid" role="group" aria-label="Snap to wall">
+                <button
+                  type="button"
+                  className="wall-align-btn"
+                  onClick={() => handleAlignToWall('back')}
+                >
+                  Back
+                </button>
+                <button
+                  type="button"
+                  className="wall-align-btn"
+                  onClick={() => handleAlignToWall('left')}
+                >
+                  Left
+                </button>
+                <button
+                  type="button"
+                  className="wall-align-btn"
+                  onClick={() => handleAlignToWall('right')}
+                >
+                  Right
+                </button>
+                <button
+                  type="button"
+                  className="wall-align-btn"
+                  onClick={() => handleAlignToWall('front')}
+                >
+                  Front
+                </button>
+              </div>
+            )}
+          </section>
+        )}
       </div>
 
       {/* Footer: Remove Object */}

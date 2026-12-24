@@ -9,6 +9,7 @@ import { FurnitureCatalogSidebar } from './components/ui/FurnitureCatalogSidebar
 import { Logo } from './components/ui/Logo';
 import { useRoomStore } from './store/roomStore';
 import { useSSE } from './hooks/useSSE';
+import { resolveItemPlacementMeta } from './catalog/furnitureCatalog';
 
 const DESKTOP_MIN_WIDTH = 1024;
 
@@ -86,6 +87,10 @@ function StudioWorkspace() {
     }
   }, [selectedItem?.id]);
 
+  const selectedPlacementType = selectedItem
+    ? resolveItemPlacementMeta(selectedItem).placementType
+    : null;
+
   return (
     <div className="app-root">
       <Toolbar canvasRef={canvasRef} />
@@ -123,17 +128,39 @@ function StudioWorkspace() {
 
           <div className="viewport-hints" aria-hidden="true">
             {selectedItem ? (
-              <>
-                <span>Drag: Move</span>
-                <span>·</span>
-                <span>Shift: Free</span>
-                <span>·</span>
-                <span>R / Q / E: Rotate</span>
-                <span>·</span>
-                <span>Del: Remove</span>
-                <span>·</span>
-                <span>Ctrl+Z: Undo</span>
-              </>
+              selectedPlacementType === 'wall' ? (
+                <>
+                  <span>Drag: Slide Along Walls &amp; Height</span>
+                  <span>·</span>
+                  <span>Shift: Free</span>
+                  <span>·</span>
+                  <span>Del: Remove</span>
+                  <span>·</span>
+                  <span>Ctrl+Z: Undo</span>
+                </>
+              ) : selectedPlacementType === 'surface' ? (
+                <>
+                  <span>Drag: Move or Stack on Surfaces</span>
+                  <span>·</span>
+                  <span>R / Q / E: Rotate</span>
+                  <span>·</span>
+                  <span>Del: Remove</span>
+                  <span>·</span>
+                  <span>Ctrl+Z: Undo</span>
+                </>
+              ) : (
+                <>
+                  <span>Drag: Move</span>
+                  <span>·</span>
+                  <span>Shift: Free</span>
+                  <span>·</span>
+                  <span>R / Q / E: Rotate</span>
+                  <span>·</span>
+                  <span>Del: Remove</span>
+                  <span>·</span>
+                  <span>Ctrl+Z: Undo</span>
+                </>
+              )
             ) : (
               <>
                 <span>Orbit: Drag</span>

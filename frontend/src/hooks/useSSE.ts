@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useRoomStore } from '../store/roomStore';
+import { getTemplateById } from '../catalog/furnitureCatalog';
 import type { DetectionReviewItem, DoorConfig, JobStatus, SceneManifest } from '../types/room';
 
 const API_BASE = import.meta.env.VITE_API_URL ?? 'http://localhost:8000';
@@ -117,21 +118,28 @@ function parseManifest(raw: Record<string, unknown>): SceneManifest {
       floorColor,
     },
     textures: (raw.textures as SceneManifest['textures']) ?? {},
-    furniture: furnitureRaw.map((f) => ({
-      id:             f.id             as string,
-      label:          f.label          as string,
-      glbUrl:         f.glb_url        as string,
-      dimensions:     f.dimensions     as [number, number, number],
-      position:       f.position       as [number, number, number],
-      rotationY:      (f.rotation_y as number) ?? 0,
-      dominantColor:  (f.dominant_color as string) ?? undefined,
-      materialType:   (f.material_type as string) ?? undefined,
-      templateId:     (f.template_id as string) ?? undefined,
-      colorTint:      (f.color_tint as string) ?? (f.dominant_color as string) ?? undefined,
-      materialPreset: (f.material_preset as string) ?? undefined,
-      meshSource:     ((f.mesh_source as string) === 'reconstruction' ? 'reconstruction' : 'template') as 'template' | 'reconstruction',
-      placement:      ((f.placement as string) === 'wall' ? 'wall' : 'floor') as 'floor' | 'wall',
-    })),
+    furniture: furnitureRaw.map((f) => {
+      const tpl = f.template_id ? getTemplateById(f.template_id as string) : undefined;
+      const legacyPlacement = ((f.placement as string) === 'wall' ? 'wall' : 'floor') as 'floor' | 'wall';
+      return {
+        id:               f.id             as string,
+        label:            f.label          as string,
+        glbUrl:           f.glb_url        as string,
+        dimensions:       f.dimensions     as [number, number, number],
+        position:         f.position       as [number, number, number],
+        rotationY:        (f.rotation_y as number) ?? 0,
+        dominantColor:    (f.dominant_color as string) ?? undefined,
+        materialType:     (f.material_type as string) ?? undefined,
+        templateId:       (f.template_id as string) ?? undefined,
+        colorTint:        (f.color_tint as string) ?? (f.dominant_color as string) ?? undefined,
+        materialPreset:   (f.material_preset as string) ?? undefined,
+        meshSource:       ((f.mesh_source as string) === 'reconstruction' ? 'reconstruction' : 'template') as 'template' | 'reconstruction',
+        placement:        legacyPlacement,
+        placementType:    tpl?.placementType ?? legacyPlacement,
+        isRug:            tpl?.isRug,
+        supportsStacking: tpl?.supportsStacking,
+      };
+    }),
   };
 }
 

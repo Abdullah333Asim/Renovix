@@ -57,7 +57,7 @@ export function FurnitureCatalogSidebar() {
   };
 
   const handleSpawnCenter = (templateId: string) => {
-    addFurnitureItem(templateId, [0, 0, 0]);
+    addFurnitureItem(templateId);
   };
 
   const handleCardKeyDown = (e: KeyboardEvent<HTMLDivElement>, templateId: string) => {

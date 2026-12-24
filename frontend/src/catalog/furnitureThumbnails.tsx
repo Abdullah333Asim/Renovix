@@ -363,6 +363,18 @@ export function FurnitureThumbnail({ templateId, category, className = 'w-full h
   }
 
   // ── 6. Decor & Plants ───────────────────────────────────────────────────────
+  if (key.includes('plant_table')) {
+    return (
+      <svg viewBox="0 0 80 56" fill="none" xmlns="http://www.w3.org/2000/svg" className={className}>
+        <rect width="80" height="56" rx="6" fill="#18181b" />
+        <polygon points="32,33 48,33 46,45 34,45" fill="#d6d3d1" stroke="#a8a29e" strokeWidth="1" />
+        <circle cx="40" cy="24" r="8" fill="#16a34a" stroke="#15803d" strokeWidth="0.8" />
+        <circle cx="33" cy="28" r="5" fill="#15803d" />
+        <circle cx="47" cy="28" r="5" fill="#22c55e" />
+      </svg>
+    );
+  }
+
   if (key.includes('monstera') || key.includes('plant')) {
     return (
       <svg viewBox="0 0 80 56" fill="none" xmlns="http://www.w3.org/2000/svg" className={className}>
@@ -451,6 +463,16 @@ export function FurnitureThumbnail({ templateId, category, className = 'w-full h
         <circle cx="40" cy="28" r="16" fill="#f0f9ff" stroke="#d4af37" strokeWidth="1.8" />
         <line x1="33" y1="21" x2="42" y2="15" stroke="#ffffff" strokeWidth="1.5" strokeLinecap="round" />
         <line x1="35" y1="35" x2="47" y2="23" stroke="#ffffff" strokeWidth="1.5" strokeLinecap="round" />
+      </svg>
+    );
+  }
+
+  if (key.includes('wall_shelf')) {
+    return (
+      <svg viewBox="0 0 80 56" fill="none" xmlns="http://www.w3.org/2000/svg" className={className}>
+        <rect width="80" height="56" rx="6" fill="#18181b" />
+        <polygon points="16,25 64,25 68,31 12,31" fill="#92400e" stroke="#d97706" strokeWidth="1" />
+        <rect x="12" y="31" width="56" height="4" rx="1" fill="#78350f" />
       </svg>
     );
   }

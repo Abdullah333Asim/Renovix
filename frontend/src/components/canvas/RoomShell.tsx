@@ -3,20 +3,11 @@ import { useFrame } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { RoomDimensions } from '../../types/room';
 import { useRoomStore } from '../../store/roomStore';
-import { isPointInPolygon, polygonSignedArea } from '../../utils/geometry';
+import { getRoomWallSegments, isPointInPolygon } from '../../utils/geometry';
+import { clearWallCutawayStates, setWallCutawayState } from '../../utils/wallCutawayState';
 
 interface RoomShellProps {
   dimensions: RoomDimensions;
-}
-
-interface WallSegmentDef {
-  key: string;
-  length: number;
-  midX: number;
-  midZ: number;
-  rotY: number;
-  nx: number; // Unit outward normal X (pointing away from interior)
-  nz: number; // Unit outward normal Z (pointing away from interior)
 }
 
 const CUTAWAY_OPACITY = 0.15;
@@ -35,54 +26,25 @@ export function RoomShell({ dimensions }: RoomShellProps) {
   const isCustom =
     shapeType === 'custom_polygon' && Boolean(polygonVertices && polygonVertices.length >= 3);
 
-  // Refs for zero-re-render 60fps opacity & raycast updates
   const wallMeshRefs = useRef<(THREE.Mesh | null)[]>([]);
   const baseboardMeshRefs = useRef<(THREE.Mesh | null)[]>([]);
   const wallOpacitiesRef = useRef<number[]>([]);
   const doorGroupRef = useRef<THREE.Group | null>(null);
 
-  // Unified wall segment definitions with outward unit normals
-  const wallSegments = useMemo<WallSegmentDef[]>(() => {
-    if (isCustom && polygonVertices && polygonVertices.length >= 3) {
-      const n = polygonVertices.length;
-      const winding = polygonSignedArea(polygonVertices) >= 0 ? 1 : -1;
-      const segs: WallSegmentDef[] = [];
-      for (let i = 0; i < n; i++) {
-        const [x1, z1] = polygonVertices[i];
-        const [x2, z2] = polygonVertices[(i + 1) % n];
-        const dx = x2 - x1;
-        const dz = z2 - z1;
-        const length = Math.hypot(dx, dz);
-        if (length < 1e-4) continue;
-        const angle = Math.atan2(dz, dx);
-        segs.push({
-          key: `custom-wall-${i}`,
-          length,
-          midX: (x1 + x2) / 2,
-          midZ: (z1 + z2) / 2,
-          rotY: -angle,
-          nx: (winding * dz) / length,
-          nz: (-winding * dx) / length,
-        });
-      }
-      return segs;
-    }
+  // Unified wall segments shared with wall-mounted item placement & dragging
+  const wallSegments = useMemo(() => getRoomWallSegments(dimensions), [dimensions]);
 
-    // Standard rectangular box walls (outward normals point away from [0, 0])
-    return [
-      { key: 'back', length: W, midX: 0, midZ: L / 2, rotY: 0, nx: 0, nz: 1 },
-      { key: 'front', length: W, midX: 0, midZ: -L / 2, rotY: Math.PI, nx: 0, nz: -1 },
-      { key: 'left', length: L, midX: -W / 2, midZ: 0, rotY: Math.PI / 2, nx: -1, nz: 0 },
-      { key: 'right', length: L, midX: W / 2, midZ: 0, rotY: -Math.PI / 2, nx: 1, nz: 0 },
-    ];
-  }, [isCustom, polygonVertices, W, L]);
-
-  // Keep opacity tracking buffer aligned with segment count
   useEffect(() => {
     wallMeshRefs.current = wallMeshRefs.current.slice(0, wallSegments.length);
     baseboardMeshRefs.current = baseboardMeshRefs.current.slice(0, wallSegments.length);
     wallOpacitiesRef.current = wallSegments.map((_, i) => wallOpacitiesRef.current[i] ?? 1.0);
   }, [wallSegments]);
+
+  useEffect(() => {
+    return () => {
+      clearWallCutawayStates();
+    };
+  }, []);
 
   // Custom Floor Shape
   const customFloorShape = useMemo(() => {
@@ -110,23 +72,26 @@ export function RoomShell({ dimensions }: RoomShellProps) {
     };
   }, [boxEdgesGeometry]);
 
-  // Determine which wall segment hosts the door
+  // Determine which unified wall segment hosts the entrance door
   const doorWallIndex = useMemo(() => {
     if (!door || wallSegments.length === 0) return -1;
-    if (isCustom) {
-      const idx = door.segmentIndex !== undefined && door.segmentIndex >= 0 ? door.segmentIndex : 0;
-      return idx % wallSegments.length;
+    if (isCustom && polygonVertices && polygonVertices.length > 0) {
+      const idx =
+        door.segmentIndex !== undefined && door.segmentIndex >= 0
+          ? door.segmentIndex % polygonVertices.length
+          : 0;
+      const found = wallSegments.findIndex((s) => s.id === idx);
+      return found >= 0 ? found : 0;
     }
-    const targetKey = door.wall || 'front';
-    return wallSegments.findIndex((s) => s.key === targetKey);
-  }, [door, isCustom, wallSegments]);
+    const targetDoorWall = door.wall || 'front';
+    return wallSegments.findIndex((s) => s.doorWallKey === targetDoorWall);
+  }, [door, isCustom, polygonVertices, wallSegments]);
 
-  // Dynamic camera-facing wall cutaway, depthWrite, click-through raycast, and door sync
+  // Dynamic camera-facing wall cutaway, depthWrite, click-through raycast, and wall/door sync
   useFrame(({ camera }, delta) => {
     const cameraMode = useRoomStore.getState().cameraMode;
     const camPos = camera.position;
 
-    // Keep all walls opaque when standing inside the room (walkthrough) or viewing top-down
     const isCameraInside =
       camPos.y > 0 &&
       camPos.y < H - 0.05 &&
@@ -142,7 +107,6 @@ export function RoomShell({ dimensions }: RoomShellProps) {
 
     for (let i = 0; i < wallSegments.length; i++) {
       const seg = wallSegments[i];
-      // Signed perpendicular distance from wall plane to camera along outward normal
       const signedDist = (camPos.x - seg.midX) * seg.nx + (camPos.z - seg.midZ) * seg.nz;
       const isCutaway = !forceOpaque && signedDist > CUTAWAY_THRESHOLD_M;
       const targetOpacity = isCutaway ? CUTAWAY_OPACITY : 1.0;
@@ -157,12 +121,14 @@ export function RoomShell({ dimensions }: RoomShellProps) {
       const isFullyOpaque = curOpacity >= 0.995;
       const isClickThrough = isCutaway || curOpacity < 0.55;
 
+      // Publish live opacity for wall-mounted FurnitureItems attached to this wall
+      setWallCutawayState(seg.key, curOpacity, isClickThrough);
+
       if (i === doorWallIndex) {
         doorParentOpacity = curOpacity;
         doorParentCutaway = isClickThrough;
       }
 
-      // Apply to wall mesh
       const wallMesh = wallMeshRefs.current[i];
       if (wallMesh) {
         const mat = wallMesh.material as THREE.MeshStandardMaterial;
@@ -180,7 +146,6 @@ export function RoomShell({ dimensions }: RoomShellProps) {
         wallMesh.raycast = isClickThrough ? NOOP_RAYCAST : DEFAULT_MESH_RAYCAST;
       }
 
-      // Apply to matching baseboard mesh
       const bbMesh = baseboardMeshRefs.current[i];
       if (bbMesh) {
         const mat = bbMesh.material as THREE.MeshStandardMaterial;
@@ -198,7 +163,6 @@ export function RoomShell({ dimensions }: RoomShellProps) {
       }
     }
 
-    // Fade door proportionally with its parent wall and match click-through state
     if (doorGroupRef.current) {
       doorGroupRef.current.traverse((child) => {
         if (!(child as THREE.Mesh).isMesh) return;

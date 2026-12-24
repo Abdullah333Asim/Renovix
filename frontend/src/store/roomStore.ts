@@ -8,49 +8,36 @@ import type {
   DetectionReviewItem,
   FurnitureItem,
   DoorConfig,
+  WallAttachmentId,
 } from '../types/room';
-import { getTemplateById, CATALOG_ITEMS, MATERIAL_PRESETS } from '../catalog/furnitureCatalog';
+import {
+  getTemplateById,
+  CATALOG_ITEMS,
+  MATERIAL_PRESETS,
+  resolveItemPlacementMeta,
+} from '../catalog/furnitureCatalog';
 import {
   buildSolidObstacles,
+  buildStackedSiblingObstacles,
   clampOBBToRoom,
   createOBB,
+  findNearestWallSegment,
   findOpenSpawnPosition,
+  findOpenWallMountPosition,
+  getDefaultBackWallSegment,
+  getWallObstaclesOnSegment,
+  getWallSegmentById,
   isNonCollidingFloorItem,
   isOBBInsideRoom,
+  projectPointToWallSegment,
+  resolveStackedSurfacePosition,
   resolveStaticPlacement,
+  resolveWallDragOnSegment,
+  transformStackedChildWithParent,
+  wallCoordsToWorld,
 } from '../utils/geometry';
 
 const MAX_HISTORY = 50;
-
-function reclampFurnitureToRoom(
-  items: FurnitureItem[],
-  roomDims: RoomDimensions,
-): FurnitureItem[] {
-  const placed: FurnitureItem[] = [];
-  for (const item of items) {
-    const [w, , d] = item.dimensions;
-    const obb = createOBB(item.position[0], item.position[2], w, d, item.rotationY);
-    if (isOBBInsideRoom(obb, roomDims)) {
-      placed.push(item);
-      continue;
-    }
-    const nonColliding = isNonCollidingFloorItem(item);
-    const [nx, nz] = findOpenSpawnPosition(
-      [item.position[0], item.position[2]],
-      w,
-      d,
-      item.rotationY,
-      roomDims,
-      placed,
-      nonColliding,
-    );
-    placed.push({
-      ...item,
-      position: [nx, item.position[1], nz],
-    });
-  }
-  return placed;
-}
 
 function cloneFurniture(items: FurnitureItem[]): FurnitureItem[] {
   return items.map((f) => ({
@@ -65,9 +52,136 @@ function pushPast(past: FurnitureItem[][], snapshot: FurnitureItem[]): Furniture
   return next.length > MAX_HISTORY ? next.slice(next.length - MAX_HISTORY) : next;
 }
 
+/**
+ * Re-clamps all furniture cleanly into updated room dimensions / custom polygon:
+ * 1. Wall-mounted items re-snap flush onto valid wall segments without overlap.
+ * 2. Floor & unstacked surface items re-clamp inside the new room bounds.
+ * 3. Stacked surface children stay attached and follow their parent's updated transform.
+ */
+export function reclampFurnitureToRoom(
+  items: FurnitureItem[],
+  roomDims: RoomDimensions,
+): FurnitureItem[] {
+  const oldById = new Map<string, FurnitureItem>();
+  items.forEach((it) => oldById.set(it.id, it));
+
+  const nextById = new Map<string, FurnitureItem>();
+  const placedWalls: FurnitureItem[] = [];
+  const placedFloor: FurnitureItem[] = [];
+
+  // Pass 1: Wall-mounted items
+  for (const item of items) {
+    const meta = resolveItemPlacementMeta(item);
+    if (meta.placementType !== 'wall') continue;
+
+    const existingSeg = getWallSegmentById(item.attachedWall, roomDims);
+    const targetSeg =
+      existingSeg ?? findNearestWallSegment([item.position[0], item.position[2]], roomDims);
+    const preferredU = existingSeg
+      ? projectPointToWallSegment(item.position[0], item.position[2], existingSeg)
+      : 0;
+
+    const wallPlace = findOpenWallMountPosition(
+      targetSeg.id,
+      preferredU,
+      item.position[1],
+      item.dimensions,
+      roomDims,
+      placedWalls,
+      item.id,
+    );
+
+    const updated: FurnitureItem = {
+      ...item,
+      position: wallPlace.position,
+      rotationY: wallPlace.rotationY,
+      attachedWall: wallPlace.attachedWall,
+      placement: 'wall',
+      placementType: 'wall',
+    };
+    placedWalls.push(updated);
+    nextById.set(item.id, updated);
+  }
+
+  // Pass 2: Root floor & unstacked surface items
+  for (const item of items) {
+    const meta = resolveItemPlacementMeta(item);
+    if (meta.placementType === 'wall') continue;
+    if (item.parentId && oldById.has(item.parentId)) continue;
+
+    const [w, , d] = item.dimensions;
+    const obb = createOBB(item.position[0], item.position[2], w, d, item.rotationY);
+    if (isOBBInsideRoom(obb, roomDims)) {
+      const kept: FurnitureItem = { ...item, parentId: null };
+      placedFloor.push(kept);
+      nextById.set(item.id, kept);
+      continue;
+    }
+
+    const nonColliding = meta.isRug;
+    const [nx, nz] = findOpenSpawnPosition(
+      [item.position[0], item.position[2]],
+      w,
+      d,
+      item.rotationY,
+      roomDims,
+      placedFloor,
+      nonColliding,
+    );
+    const updated: FurnitureItem = {
+      ...item,
+      parentId: null,
+      position: [nx, item.position[1], nz],
+    };
+    placedFloor.push(updated);
+    nextById.set(item.id, updated);
+  }
+
+  // Pass 3: Stacked children follow their re-clamped parent
+  for (const item of items) {
+    if (!item.parentId) continue;
+    const oldParent = oldById.get(item.parentId);
+    const newParent = nextById.get(item.parentId);
+
+    if (oldParent && newParent) {
+      const transformed = transformStackedChildWithParent(item, oldParent, newParent);
+      nextById.set(item.id, {
+        ...item,
+        position: transformed.position,
+        rotationY: transformed.rotationY,
+      });
+    } else {
+      // Orphaned parent missing — drop cleanly to floor
+      const [nx, nz] = findOpenSpawnPosition(
+        [item.position[0], item.position[2]],
+        item.dimensions[0],
+        item.dimensions[2],
+        item.rotationY,
+        roomDims,
+        placedFloor,
+        false,
+      );
+      const dropped: FurnitureItem = {
+        ...item,
+        parentId: null,
+        position: [nx, 0, nz],
+      };
+      placedFloor.push(dropped);
+      nextById.set(item.id, dropped);
+    }
+  }
+
+  return items.map((it) => nextById.get(it.id) ?? it);
+}
+
 interface UpdateOptions {
   recordHistory?: boolean;
   skipClamp?: boolean;
+}
+
+interface AddFurnitureOptions {
+  attachedWall?: WallAttachmentId;
+  parentId?: string | null;
 }
 
 interface RoomStore {
@@ -96,6 +210,8 @@ interface RoomStore {
   setSelectedId: (id: string | null) => void;
   isDraggingGizmo: boolean;
   setIsDraggingGizmo: (val: boolean) => void;
+  hoveredStackParentId: string | null;
+  setHoveredStackParentId: (id: string | null) => void;
   lastDragEndAt: number;
   markDragEnded: () => void;
   historyPast: FurnitureItem[][];
@@ -103,7 +219,11 @@ interface RoomStore {
   pushHistorySnapshot: () => void;
   undo: () => void;
   redo: () => void;
-  addFurnitureItem: (templateId: string, customPosition?: [number, number, number]) => void;
+  addFurnitureItem: (
+    templateId: string,
+    customPosition?: [number, number, number],
+    options?: AddFurnitureOptions,
+  ) => void;
   removeFurnitureItem: (id: string) => void;
   updateFurnitureItem: (id: string, updates: Partial<FurnitureItem>, options?: UpdateOptions) => void;
   clearScene: () => void;
@@ -149,7 +269,8 @@ export const useRoomStore = create<RoomStore>()(
           };
           const resized =
             (d.widthM !== undefined && d.widthM !== s.dimensions.widthM) ||
-            (d.lengthM !== undefined && d.lengthM !== s.dimensions.lengthM);
+            (d.lengthM !== undefined && d.lengthM !== s.dimensions.lengthM) ||
+            (d.heightM !== undefined && d.heightM !== s.dimensions.heightM);
           return {
             wallColor: nextWallColor,
             floorColor: nextFloorColor,
@@ -284,6 +405,8 @@ export const useRoomStore = create<RoomStore>()(
       setSelectedId: (id) => set({ selectedId: id }),
       isDraggingGizmo: false,
       setIsDraggingGizmo: (val) => set({ isDraggingGizmo: val }),
+      hoveredStackParentId: null,
+      setHoveredStackParentId: (id) => set({ hoveredStackParentId: id }),
       lastDragEndAt: 0,
       markDragEnded: () => set({ lastDragEndAt: performance.now() }),
       historyPast: [],
@@ -299,7 +422,10 @@ export const useRoomStore = create<RoomStore>()(
           const previous = s.historyPast[s.historyPast.length - 1];
           const nextPast = s.historyPast.slice(0, -1);
           const currentFurniture = s.manifest?.furniture ?? [];
-          const nextFuture = [cloneFurniture(currentFurniture), ...s.historyFuture].slice(0, MAX_HISTORY);
+          const nextFuture = [cloneFurniture(currentFurniture), ...s.historyFuture].slice(
+            0,
+            MAX_HISTORY,
+          );
 
           const baseManifest = s.manifest || {
             jobId: 'custom_room',
@@ -324,6 +450,7 @@ export const useRoomStore = create<RoomStore>()(
               furniture: restored,
             },
             selectedId: nextSelectedId,
+            hoveredStackParentId: null,
             historyPast: nextPast,
             historyFuture: nextFuture,
           };
@@ -359,54 +486,146 @@ export const useRoomStore = create<RoomStore>()(
               furniture: restored,
             },
             selectedId: nextSelectedId,
+            hoveredStackParentId: null,
             historyPast: nextPast,
             historyFuture: remainingFuture,
           };
         }),
-      addFurnitureItem: (templateId, customPosition) =>
+      addFurnitureItem: (templateId, customPosition, options) =>
         set((s) => {
           const template = getTemplateById(templateId) || CATALOG_ITEMS[0];
           const uniqueId = `item_custom_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
           const defaultPreset = template.compatiblePresets?.[0] || 'Oak Wood';
           const defaultColor = MATERIAL_PRESETS[defaultPreset]?.color || '#C49E6C';
-          const placement: 'floor' | 'wall' = template.id.startsWith('wall_') ? 'wall' : 'floor';
-          const defaultY = placement === 'wall' ? Math.min(1.4, s.dimensions.heightM * 0.55) : 0.0;
-
+          const placementType = template.placementType;
           const existingFurniture = s.manifest?.furniture ?? [];
-          const preferredXZ: [number, number] = customPosition
-            ? [customPosition[0], customPosition[2]]
-            : [0.0, 0.0];
 
-          const isNonColliding = isNonCollidingFloorItem({
-            label: template.category,
-            templateId: template.id,
-            dimensions: template.defaultDimensions,
-            placement,
-            position: [preferredXZ[0], customPosition ? customPosition[1] : defaultY, preferredXZ[1]],
-          });
+          let position: [number, number, number] = [0, 0, 0];
+          let rotationY = 0;
+          let attachedWall: WallAttachmentId | undefined;
+          let parentId: string | null = null;
 
-          const [spawnX, spawnZ] = findOpenSpawnPosition(
-            preferredXZ,
-            template.defaultDimensions[0],
-            template.defaultDimensions[2],
-            0.0,
-            s.dimensions,
-            existingFurniture,
-            isNonColliding,
-          );
+          if (placementType === 'wall') {
+            const defaultY = template.defaultMountHeight ?? 1.45;
+            let preferredWallId = options?.attachedWall;
+            let preferredU = 0;
+            let preferredY = defaultY;
+
+            if (preferredWallId === undefined) {
+              if (customPosition) {
+                const nearest = findNearestWallSegment(
+                  [customPosition[0], customPosition[2]],
+                  s.dimensions,
+                );
+                preferredWallId = nearest.id;
+                preferredU = projectPointToWallSegment(
+                  customPosition[0],
+                  customPosition[2],
+                  nearest,
+                );
+                if (customPosition[1] > 0.25) {
+                  preferredY = customPosition[1];
+                }
+              } else {
+                preferredWallId = getDefaultBackWallSegment(s.dimensions).id;
+              }
+            } else if (customPosition) {
+              const targetSeg = getWallSegmentById(preferredWallId, s.dimensions);
+              if (targetSeg) {
+                preferredU = projectPointToWallSegment(
+                  customPosition[0],
+                  customPosition[2],
+                  targetSeg,
+                );
+              }
+              if (customPosition[1] > 0.25) {
+                preferredY = customPosition[1];
+              }
+            }
+
+            const wallPlacement = findOpenWallMountPosition(
+              preferredWallId,
+              preferredU,
+              preferredY,
+              template.defaultDimensions,
+              s.dimensions,
+              existingFurniture,
+            );
+            position = wallPlacement.position;
+            rotationY = wallPlacement.rotationY;
+            attachedWall = wallPlacement.attachedWall;
+          } else if (placementType === 'surface') {
+            const explicitParent = options?.parentId
+              ? existingFurniture.find((f) => f.id === options.parentId)
+              : undefined;
+
+            if (explicitParent) {
+              const siblings = buildStackedSiblingObstacles(existingFurniture, explicitParent.id);
+              const preferredXZ: [number, number] = customPosition
+                ? [customPosition[0], customPosition[2]]
+                : [explicitParent.position[0], explicitParent.position[2]];
+              const stacked = resolveStackedSurfacePosition(
+                [explicitParent.position[0], explicitParent.position[2]],
+                preferredXZ,
+                template.defaultDimensions[0],
+                template.defaultDimensions[2],
+                0,
+                explicitParent,
+                siblings,
+              );
+              position = stacked.position;
+              parentId = explicitParent.id;
+            } else {
+              // Spawn cleanly on nearest open floor spot (non-overlapping with floor furniture)
+              const preferredXZ: [number, number] = customPosition
+                ? [customPosition[0], customPosition[2]]
+                : [0, 0];
+              const [spawnX, spawnZ] = findOpenSpawnPosition(
+                preferredXZ,
+                template.defaultDimensions[0],
+                template.defaultDimensions[2],
+                0,
+                s.dimensions,
+                existingFurniture,
+                false,
+              );
+              position = [spawnX, 0, spawnZ];
+              parentId = null;
+            }
+          } else {
+            // Standard floor item (or flat floor rug)
+            const preferredXZ: [number, number] = customPosition
+              ? [customPosition[0], customPosition[2]]
+              : [0, 0];
+            const [spawnX, spawnZ] = findOpenSpawnPosition(
+              preferredXZ,
+              template.defaultDimensions[0],
+              template.defaultDimensions[2],
+              0,
+              s.dimensions,
+              existingFurniture,
+              Boolean(template.isRug),
+            );
+            position = [spawnX, 0, spawnZ];
+          }
 
           const newItem: FurnitureItem = {
             id: uniqueId,
             label: template.category,
             glbUrl: '',
             dimensions: [...template.defaultDimensions],
-            position: [spawnX, customPosition ? customPosition[1] : defaultY, spawnZ],
-            rotationY: 0.0,
+            position,
+            rotationY,
             templateId: template.id,
             colorTint: defaultColor,
             materialPreset: defaultPreset,
             meshSource: 'template',
-            placement,
+            placement: placementType === 'wall' ? 'wall' : 'floor',
+            placementType,
+            isRug: template.isRug,
+            supportsStacking: template.supportsStacking,
+            parentId,
+            attachedWall,
           };
 
           const currentManifest = s.manifest || {
@@ -430,14 +649,46 @@ export const useRoomStore = create<RoomStore>()(
         set((s) => {
           if (!s.manifest) return s;
           if (!s.manifest.furniture.some((f) => f.id === id)) return s;
+
+          const remainingBase = s.manifest.furniture.filter((f) => f.id !== id && f.parentId !== id);
+          const orphanedChildren = s.manifest.furniture.filter((f) => f.parentId === id);
+
+          // Drop any stacked children cleanly to Y = 0 and resolve floor collisions
+          const placedAfterDrop: FurnitureItem[] = [...remainingBase];
+          const droppedById = new Map<string, FurnitureItem>();
+
+          for (const child of orphanedChildren) {
+            const [fx, fz] = findOpenSpawnPosition(
+              [child.position[0], child.position[2]],
+              child.dimensions[0],
+              child.dimensions[2],
+              child.rotationY,
+              s.dimensions,
+              placedAfterDrop,
+              false,
+            );
+            const dropped: FurnitureItem = {
+              ...child,
+              parentId: null,
+              position: [fx, 0, fz],
+            };
+            placedAfterDrop.push(dropped);
+            droppedById.set(child.id, dropped);
+          }
+
+          const nextFurniture = s.manifest.furniture
+            .filter((f) => f.id !== id)
+            .map((f) => droppedById.get(f.id) ?? f);
+
           return {
             historyPast: pushPast(s.historyPast, s.manifest.furniture),
             historyFuture: [],
             manifest: {
               ...s.manifest,
-              furniture: s.manifest.furniture.filter((f) => f.id !== id),
+              furniture: nextFurniture,
             },
             selectedId: s.selectedId === id ? null : s.selectedId,
+            hoveredStackParentId: s.hoveredStackParentId === id ? null : s.hoveredStackParentId,
           };
         }),
       updateFurnitureItem: (id, updates, options) =>
@@ -451,51 +702,157 @@ export const useRoomStore = create<RoomStore>()(
           const skipClamp = options?.skipClamp ?? false;
 
           let merged: FurnitureItem = { ...existing, ...updates };
+          const meta = resolveItemPlacementMeta(merged);
 
-          // Ensure rotated/resized/repositioned items stay cleanly inside the room
-          // and don't clip into walls or overlap solid neighbors on rotation/resize
           if (
             !skipClamp &&
             (updates.position !== undefined ||
               updates.rotationY !== undefined ||
-              updates.dimensions !== undefined)
+              updates.dimensions !== undefined ||
+              updates.attachedWall !== undefined)
           ) {
-            const [w, , d] = merged.dimensions;
-            const rotY = merged.rotationY;
-            const nonColliding = isNonCollidingFloorItem(merged);
+            if (meta.placementType === 'wall') {
+              const wallChanged =
+                updates.attachedWall !== undefined && updates.attachedWall !== existing.attachedWall;
+              const targetSeg =
+                getWallSegmentById(merged.attachedWall, s.dimensions) ??
+                findNearestWallSegment([merged.position[0], merged.position[2]], s.dimensions);
 
-            if (updates.position !== undefined && updates.rotationY === undefined && updates.dimensions === undefined) {
-              const [cx, cz] = clampOBBToRoom(
-                [merged.position[0], merged.position[2]],
-                w,
-                d,
-                rotY,
-                s.dimensions,
-                [existing.position[0], existing.position[2]],
-              );
-              merged = {
-                ...merged,
-                position: [Number(cx.toFixed(3)), merged.position[1], Number(cz.toFixed(3))],
-              };
+              if (wallChanged) {
+                const wallPlace = findOpenWallMountPosition(
+                  targetSeg.id,
+                  0,
+                  merged.position[1],
+                  merged.dimensions,
+                  s.dimensions,
+                  s.manifest.furniture,
+                  id,
+                );
+                merged = {
+                  ...merged,
+                  position: wallPlace.position,
+                  rotationY: wallPlace.rotationY,
+                  attachedWall: wallPlace.attachedWall,
+                };
+              } else {
+                const obstacles = getWallObstaclesOnSegment(s.manifest.furniture, targetSeg, id);
+                const prevU = projectPointToWallSegment(
+                  existing.position[0],
+                  existing.position[2],
+                  targetSeg,
+                );
+                const targetU = projectPointToWallSegment(
+                  merged.position[0],
+                  merged.position[2],
+                  targetSeg,
+                );
+                const resolved = resolveWallDragOnSegment(
+                  prevU,
+                  existing.position[1],
+                  targetU,
+                  merged.position[1],
+                  merged.dimensions,
+                  targetSeg,
+                  s.dimensions,
+                  obstacles,
+                );
+                merged = {
+                  ...merged,
+                  position: wallCoordsToWorld(
+                    targetSeg,
+                    resolved.u,
+                    resolved.y,
+                    merged.dimensions[2],
+                  ),
+                  rotationY: targetSeg.mountRotY,
+                  attachedWall: targetSeg.id,
+                };
+              }
+            } else if (merged.parentId) {
+              const parent = s.manifest.furniture.find((f) => f.id === merged.parentId);
+              if (parent) {
+                const siblings = buildStackedSiblingObstacles(
+                  s.manifest.furniture,
+                  parent.id,
+                  id,
+                );
+                const resolved = resolveStackedSurfacePosition(
+                  [existing.position[0], existing.position[2]],
+                  [merged.position[0], merged.position[2]],
+                  merged.dimensions[0],
+                  merged.dimensions[2],
+                  merged.rotationY,
+                  parent,
+                  siblings,
+                );
+                merged = {
+                  ...merged,
+                  position: resolved.position,
+                };
+              }
             } else {
-              const obstacles = nonColliding ? [] : buildSolidObstacles(s.manifest.furniture, id);
-              const [rx, rz] = resolveStaticPlacement(
-                [merged.position[0], merged.position[2]],
-                w,
-                d,
-                rotY,
-                s.dimensions,
-                obstacles,
-                nonColliding,
-              );
-              merged = {
-                ...merged,
-                position: [Number(rx.toFixed(3)), merged.position[1], Number(rz.toFixed(3))],
-              };
+              const [w, , d] = merged.dimensions;
+              const rotY = merged.rotationY;
+              const nonColliding = isNonCollidingFloorItem(merged);
+
+              if (
+                updates.position !== undefined &&
+                updates.rotationY === undefined &&
+                updates.dimensions === undefined
+              ) {
+                const [cx, cz] = clampOBBToRoom(
+                  [merged.position[0], merged.position[2]],
+                  w,
+                  d,
+                  rotY,
+                  s.dimensions,
+                  [existing.position[0], existing.position[2]],
+                );
+                merged = {
+                  ...merged,
+                  position: [Number(cx.toFixed(3)), merged.position[1], Number(cz.toFixed(3))],
+                };
+              } else {
+                const obstacles = nonColliding ? [] : buildSolidObstacles(s.manifest.furniture, id);
+                const [rx, rz] = resolveStaticPlacement(
+                  [merged.position[0], merged.position[2]],
+                  w,
+                  d,
+                  rotY,
+                  s.dimensions,
+                  obstacles,
+                  nonColliding,
+                );
+                merged = {
+                  ...merged,
+                  position: [Number(rx.toFixed(3)), merged.position[1], Number(rz.toFixed(3))],
+                };
+              }
             }
           }
 
-          const nextFurniture = s.manifest.furniture.map((f) => (f.id === id ? merged : f));
+          // Parent-child cascade: move, rotate, and re-elevate all stacked children atomically
+          const parentTransformChanged =
+            existing.position[0] !== merged.position[0] ||
+            existing.position[1] !== merged.position[1] ||
+            existing.position[2] !== merged.position[2] ||
+            existing.rotationY !== merged.rotationY ||
+            existing.dimensions[0] !== merged.dimensions[0] ||
+            existing.dimensions[1] !== merged.dimensions[1] ||
+            existing.dimensions[2] !== merged.dimensions[2];
+
+          const nextFurniture = s.manifest.furniture.map((f) => {
+            if (f.id === id) return merged;
+            if (parentTransformChanged && f.parentId === id) {
+              const transformed = transformStackedChildWithParent(f, existing, merged);
+              return {
+                ...f,
+                position: transformed.position,
+                rotationY: transformed.rotationY,
+              };
+            }
+            return f;
+          });
 
           return {
             ...(recordHistory
@@ -521,6 +878,7 @@ export const useRoomStore = create<RoomStore>()(
               furniture: [],
             },
             selectedId: null,
+            hoveredStackParentId: null,
           };
         }),
       reset: () =>
@@ -535,6 +893,7 @@ export const useRoomStore = create<RoomStore>()(
           manifest: null,
           selectedId: null,
           isDraggingGizmo: false,
+          hoveredStackParentId: null,
           historyPast: [],
           historyFuture: [],
         }),
