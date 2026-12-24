@@ -1,4 +1,4 @@
-# ── Secrets & Environment Variables ──
+# Secrets & Environment Variables
 .env
 .env.*
 .env.local
@@ -6,12 +6,16 @@
 *.pem
 *.key
 
-# ── Python & Virtual Environments ──
+# Vercel Local Metadata
+.vercel/
+
+# Python & Virtual Environments
 .venv/
 */.venv/
 venv/
 env/
 __pycache__/
+*/__pycache__/
 *.py[cod]
 *$py.class
 *.so
@@ -19,7 +23,7 @@ __pycache__/
 .coverage
 htmlcov/
 
-# ── Node & Frontend Builds ──
+# Node & Frontend Builds
 node_modules/
 */node_modules/
 dist/
@@ -29,7 +33,20 @@ build/
 .npm
 .eslintcache
 
-# ── Model Checkpoints & Heavy Weights ──
+# Local Uploads, Runtime Data & Temp Artifacts
+data/
+uploads/
+tmp/
+backend/data/jobs/
+backend/data/uploads/
+backend/tests/tmp_test/
+backend/data/test/debug_out/
+backend/data/test/out_masks/
+backend/data/test/assets/
+backend/data/test/masks/
+backend/data/test/textures/
+
+# Model Checkpoints & Weights
 weights/
 backend/weights/
 *.pt
@@ -39,16 +56,7 @@ backend/weights/
 *.onnx
 *.ckpt
 
-# ── Dynamic Job Outputs & Runtime Data ──
-backend/data/jobs/
-data/jobs/
-backend/data/test/debug_out/
-backend/data/test/out_masks/
-backend/data/test/assets/
-backend/data/test/masks/
-backend/data/test/textures/
-
-# ── Logs & Debug Outputs ──
+# Logs & Debug Outputs
 *.log
 logs/
 npm-debug.log*
@@ -56,7 +64,7 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
-# ── System & Editor Files ──
+# Editor & OS Files
 .vscode/
 !.vscode/extensions.json
 .idea/

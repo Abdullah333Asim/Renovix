@@ -9,7 +9,6 @@ import { FurnitureCatalogSidebar } from './components/ui/FurnitureCatalogSidebar
 import { PhotoWizardModal } from './components/ui/PhotoWizardModal';
 import { Logo } from './components/ui/Logo';
 import { useRoomStore } from './store/roomStore';
-import { useSSE } from './hooks/useSSE';
 import { resolveItemPlacementMeta } from './catalog/furnitureCatalog';
 
 const DESKTOP_MIN_WIDTH = 1024;
@@ -66,7 +65,6 @@ function DesktopRequiredNotice() {
 
 function StudioWorkspace() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const jobStatus = useRoomStore((s) => s.jobStatus);
   const selectedId = useRoomStore((s) => s.selectedId);
   const manifest = useRoomStore((s) => s.manifest);
   const photoWizardOpen = useRoomStore((s) => s.photoWizardOpen);
@@ -88,9 +86,6 @@ function StudioWorkspace() {
 
   const [leftDockOpen, setLeftDockOpen] = useState(true);
   const [rightDockOpen, setRightDockOpen] = useState(true);
-
-  // Activate SSE stream when a job is queued
-  useSSE(jobStatus?.jobId ?? null);
 
   const selectedItem = useMemo(() => {
     if (!selectedId || !manifest) return null;

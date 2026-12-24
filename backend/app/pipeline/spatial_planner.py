@@ -1,11 +1,12 @@
 """
 High-Accuracy Multi-View Gemini Vision Topological Room Analyzer.
 
-Sends 1–4 directional room photos with explicit camera-facing labels to Gemini
-Vision (`responseMimeType: application/json`, low temperature) and extracts a
-strict topological room plan referencing the exact 35-item catalog:
+Sends 1-4 directional room photos (from in-memory bytes or paths) with explicit
+camera-facing labels to Gemini Vision (`responseMimeType: application/json`,
+low temperature) and extracts a strict topological room plan referencing the
+exact 35-item catalog:
   - room_type & anchor-calibrated estimated_dimensions
-  - white-balanced wall_color_hex & floor_color_hex (with OpenCV K-Means fallback)
+  - white-balanced wall_color_hex & floor_color_hex (with pure-Pillow fallback)
   - door detection (wall, position_ratio, width_m, swing)
   - deduplicated furniture & wall/surface items with wall anchors, wall ratios,
     depth zones, facing, mount heights, and relative pairings.
@@ -18,22 +19,21 @@ import base64
 import io
 import json
 import logging
+import math
 import os
 import re
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import Any, Literal, Optional, Union
 
-import cv2
 import httpx
-import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps, ImageStat
 from pydantic import BaseModel, Field
 
 from app.config import get_settings
 from app.pipeline.catalog_registry import (
     MATERIAL_PRESETS,
     format_catalog_for_prompt,
-    is_valid_hex,
     normalize_hex,
     resolve_material_preset,
     resolve_template_id,
@@ -41,6 +41,8 @@ from app.pipeline.catalog_registry import (
 from app.schemas import RoomDimensions
 
 logger = logging.getLogger(__name__)
+
+ImageInput = Union[bytes, Path]
 
 
 # ─── Exceptions ───────────────────────────────────────────────────────────────
@@ -115,12 +117,9 @@ RoomDetectionResult = TopologicalRoomPlan
 # ─── Model Priority & Directional Headers ─────────────────────────────────────
 
 CANDIDATE_MODELS: list[tuple[str, str]] = [
+    ("v1beta", "gemini-3-flash-preview"),
     ("v1beta", "gemini-2.5-flash"),
     ("v1beta", "gemini-2.5-pro"),
-    ("v1beta", "gemini-3-flash-preview"),
-    ("v1beta", "gemini-3.5-flash"),
-    ("v1beta", "gemini-3.1-pro-preview"),
-    ("v1beta", "gemini-3.1-flash-lite"),
     ("v1beta", "gemini-flash-latest"),
 ]
 
@@ -150,12 +149,23 @@ _ANGLE_DESCRIPTIONS: dict[str, str] = {
 }
 
 
-# ─── Image Encoding ───────────────────────────────────────────────────────────
+# ─── In-Memory Image Loading & Encoding ──────────────────────────────────────
 
-def _encode_image_b64(path: Path, max_dim: int = 1280) -> tuple[str, str]:
-    """Resize preserving aspect ratio and JPEG-encode an image for Gemini inline_data."""
-    with Image.open(path) as img:
-        img = img.convert("RGB")
+def _open_image_rgb(source: ImageInput) -> Image.Image:
+    """Open an image from raw bytes or a filesystem Path, normalize EXIF orientation, and return RGB."""
+    if isinstance(source, (bytes, bytearray)):
+        with Image.open(io.BytesIO(source)) as raw:
+            transposed = ImageOps.exif_transpose(raw)
+            return transposed.convert("RGB")
+    with Image.open(source) as raw:
+        transposed = ImageOps.exif_transpose(raw)
+        return transposed.convert("RGB")
+
+
+def _encode_image_b64(source: ImageInput, max_dim: int = 1280) -> tuple[str, str]:
+    """Resize preserving aspect ratio and JPEG-encode an image in memory for Gemini inline_data."""
+    img = _open_image_rgb(source)
+    try:
         w, h = img.size
         if max(w, h) > max_dim:
             scale = max_dim / float(max(w, h))
@@ -164,90 +174,117 @@ def _encode_image_b64(path: Path, max_dim: int = 1280) -> tuple[str, str]:
                 Image.Resampling.LANCZOS,
             )
         buf = io.BytesIO()
-        img.save(buf, format="JPEG", quality=88)
+        img.save(buf, format="JPEG", quality=85)
         b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
         return b64, "image/jpeg"
+    finally:
+        img.close()
 
 
-# ─── OpenCV K-Means Wall & Floor Color Fallback ──────────────────────────────
+# ─── Pure-Pillow Wall & Floor Color Fallback ─────────────────────────────────
 
-def _white_balance_bgr(img_bgr: np.ndarray) -> np.ndarray:
-    """Apply mild gray-world white balance to compensate for warm/cool indoor lighting."""
-    img_f = img_bgr.astype(np.float32)
-    b_mean, g_mean, r_mean = [float(np.mean(img_f[:, :, c])) + 1e-5 for c in range(3)]
-    gray_mean = (b_mean + g_mean + r_mean) / 3.0
+def _white_balance_rgb_pillow(img: Image.Image) -> Image.Image:
+    """Apply mild gray-world white balance purely with Pillow LUTs."""
+    stat = ImageStat.Stat(img)
+    means = stat.mean[:3]
+    if len(means) < 3:
+        return img
+    r_mean, g_mean, b_mean = (float(means[0]) + 1e-5, float(means[1]) + 1e-5, float(means[2]) + 1e-5)
+    gray_mean = (r_mean + g_mean + b_mean) / 3.0
+
     # Dampened gains (0.65 strength) prevent over-correcting colorful rooms
-    for c, ch_mean in enumerate((b_mean, g_mean, r_mean)):
+    lut: list[int] = []
+    for ch_mean in (r_mean, g_mean, b_mean):
         raw_gain = gray_mean / ch_mean
         gain = 1.0 + 0.65 * (max(0.6, min(1.6, raw_gain)) - 1.0)
-        img_f[:, :, c] = np.clip(img_f[:, :, c] * gain, 0, 255)
-    return img_f.astype(np.uint8)
+        lut.extend(min(255, max(0, int(round(v * gain)))) for v in range(256))
+    return img.point(lut)
 
 
-def _kmeans_dominant_hex(pixels_bgr: np.ndarray, default_hex: str, k: int = 3) -> str:
-    if pixels_bgr is None or len(pixels_bgr) < k:
+def _pillow_dominant_hex(strips: list[Image.Image], default_hex: str, colors: int = 3) -> str:
+    """Quantize combined RGB strips using Pillow median-cut and return the dominant hex color."""
+    if not strips:
         return default_hex
-    if len(pixels_bgr) > 4000:
-        step = max(1, len(pixels_bgr) // 4000)
-        pixels_bgr = pixels_bgr[::step]
-    data = pixels_bgr.astype(np.float32)
-    criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 20, 0.5)
-    _, labels, centers = cv2.kmeans(
-        data, min(k, len(data)), None, criteria, 5, cv2.KMEANS_PP_CENTERS
-    )
-    counts = np.bincount(labels.flatten())
-    dom = centers[int(np.argmax(counts))]
-    b, g, r = int(round(dom[0])), int(round(dom[1])), int(round(dom[2]))
-    return f"#{r:02X}{g:02X}{b:02X}"
+
+    tile_w, tile_h = 64, 32
+    composite = Image.new("RGB", (tile_w, tile_h * len(strips)))
+    try:
+        for idx, strip in enumerate(strips):
+            resized = strip.resize((tile_w, tile_h), Image.Resampling.BILINEAR)
+            composite.paste(resized, (0, idx * tile_h))
+
+        quantized = composite.quantize(colors=max(1, colors), method=Image.Quantize.MEDIANCUT)
+        color_counts = quantized.getcolors(maxcolors=256)
+        palette = quantized.getpalette()
+        if not color_counts or not palette:
+            return default_hex
+
+        _, dom_idx = max(color_counts, key=lambda pair: pair[0])
+        base = dom_idx * 3
+        if base + 2 >= len(palette):
+            return default_hex
+        r, g, b = palette[base], palette[base + 1], palette[base + 2]
+        return f"#{r:02X}{g:02X}{b:02X}"
+    finally:
+        composite.close()
 
 
-def sample_wall_and_floor_colors_opencv(image_paths: list[Path]) -> tuple[str, str]:
+def sample_wall_and_floor_colors_pillow(images: Sequence[ImageInput]) -> tuple[str, str]:
     """
-    Fallback sampler using OpenCV K-Means on white-balanced upper wall (top 35%)
-    and lower floor (bottom 20%) strips across uploaded room images.
+    Pure-Pillow fallback sampler using mild gray-world white balance and median-cut
+    quantization on upper wall (top 5%-35%) and lower floor (bottom 20%) strips.
     """
-    wall_samples: list[np.ndarray] = []
-    floor_samples: list[np.ndarray] = []
+    wall_strips: list[Image.Image] = []
+    floor_strips: list[Image.Image] = []
 
-    for path in image_paths:
-        try:
-            img = cv2.imread(str(path))
-            if img is None or img.size == 0:
-                continue
-            balanced = _white_balance_bgr(img)
-            h, w = balanced.shape[:2]
-            if h < 10 or w < 10:
-                continue
+    try:
+        for idx, source in enumerate(images):
+            try:
+                img = _open_image_rgb(source)
+                try:
+                    w, h = img.size
+                    if h < 10 or w < 10:
+                        continue
+                    # Downscale before white-balance for speed and minimal memory usage
+                    if max(w, h) > 256:
+                        scale = 256.0 / float(max(w, h))
+                        img = img.resize(
+                            (max(10, int(w * scale)), max(10, int(h * scale))),
+                            Image.Resampling.BILINEAR,
+                        )
+                    balanced = _white_balance_rgb_pillow(img)
+                    bw, bh = balanced.size
+                    x0 = int(bw * 0.05)
+                    x1 = max(x0 + 1, int(bw * 0.95))
+                    wall_y0 = int(bh * 0.05)
+                    wall_y1 = max(wall_y0 + 1, int(bh * 0.35))
+                    floor_y0 = min(bh - 1, int(bh * 0.80))
 
-            # Exclude extreme edges (5%) to reduce ceiling/window glare artifacts
-            x0, x1 = int(w * 0.05), max(int(w * 0.95), 1)
-            wall_strip = balanced[int(h * 0.05):max(int(h * 0.35), 1), x0:x1, :]
-            floor_strip = balanced[int(h * 0.80):h, x0:x1, :]
+                    wall_strips.append(balanced.crop((x0, wall_y0, x1, wall_y1)))
+                    floor_strips.append(balanced.crop((x0, floor_y0, x1, bh)))
+                finally:
+                    img.close()
+            except Exception as exc:
+                logger.warning("[COLOR_FALLBACK] Failed reading image #%d: %s", idx + 1, exc)
 
-            if wall_strip.size > 0:
-                wall_samples.append(wall_strip.reshape(-1, 3))
-            if floor_strip.size > 0:
-                floor_samples.append(floor_strip.reshape(-1, 3))
-        except Exception as exc:
-            logger.warning("[COLOR_FALLBACK] Failed reading %s: %s", path, exc)
+        wall_hex = _pillow_dominant_hex(wall_strips, "#E8E2D9")
+        floor_hex = _pillow_dominant_hex(floor_strips, "#C8BFB0")
+        logger.info(
+            "[COLOR_FALLBACK] Pillow sampled wall=%s floor=%s from %d image(s)",
+            wall_hex,
+            floor_hex,
+            len(images),
+        )
+        return wall_hex, floor_hex
+    finally:
+        for strip in wall_strips:
+            strip.close()
+        for strip in floor_strips:
+            strip.close()
 
-    wall_hex = (
-        _kmeans_dominant_hex(np.vstack(wall_samples), "#E8E2D9")
-        if wall_samples
-        else "#E8E2D9"
-    )
-    floor_hex = (
-        _kmeans_dominant_hex(np.vstack(floor_samples), "#C8BFB0")
-        if floor_samples
-        else "#C8BFB0"
-    )
-    logger.info(
-        "[COLOR_FALLBACK] OpenCV K-Means sampled wall=%s floor=%s from %d image(s)",
-        wall_hex,
-        floor_hex,
-        len(image_paths),
-    )
-    return wall_hex, floor_hex
+
+# Alias for direct callers
+sample_wall_and_floor_colors = sample_wall_and_floor_colors_pillow
 
 
 # ─── Prompt Builder ───────────────────────────────────────────────────────────
@@ -272,17 +309,17 @@ def _build_vision_prompt(
     else:
         dim_context = (
             "ESTIMATE ROOM DIMENSIONS carefully using real-world visual scale anchors: "
-            "standard double/queen bed ≈ 1.6–1.8m wide × 2.0–2.1m long, "
-            "standard interior doorway ≈ 2.1m tall × 0.85–0.95m wide, "
-            "standard study desk ≈ 0.75m tall × 1.2–1.5m wide, "
-            "standard 3-seat sofa ≈ 2.0–2.2m wide, ceiling typically 2.4–3.0m tall."
+            "standard double/queen bed ≈ 1.6-1.8m wide x 2.0-2.1m long, "
+            "standard interior doorway ≈ 2.1m tall x 0.85-0.95m wide, "
+            "standard study desk ≈ 0.75m tall x 1.2-1.5m wide, "
+            "standard 3-seat sofa ≈ 2.0-2.2m wide, ceiling typically 2.4-3.0m tall."
         )
 
     door_instruction = (
         "Inspect ALL images carefully for an interior room entrance door or doorway. "
         "If a door is visible, set `door.detected = true`, identify its exact wall (`front`, `back`, `left`, `right`), "
         "`position_ratio` (0.0 = left corner, 1.0 = right corner when standing inside the room facing that wall), "
-        "realistic `width_m` (~0.85–1.0m), and `swing` (`inward` if hinges/leaf open into the room, else `outward`). "
+        "realistic `width_m` (~0.85-1.0m), and `swing` (`inward` if hinges/leaf open into the room, else `outward`). "
         "If NO door is visible in any image (for example, the photographer stood in the doorway), set `door.detected = false`."
         if detect_door
         else "Door detection is disabled by the user; set `door.detected = false`."
@@ -322,7 +359,7 @@ def _build_vision_prompt(
   - Area rug under bed / sofa / dining table -> `underneath` that anchor item.
   - Table lamp or mini plant on nightstand/desk/table -> `on_top_of` that surface item.
   - Only reference an `id` that actually exists in your `furniture` list, and never form circular references.
-- **WALL-MOUNTED ITEMS:** For wall TVs (`wall_tv_flat`), framed art (`wall_art_canvas`), wall mirrors (`wall_mirror_circular`), clocks (`wall_clock_minimal`), or floating shelves (`wall_shelf_floating`), set `placement_type: "wall"`, anchor to the exact wall (`back`/`left`/`right`/`front`), set accurate `wall_position_ratio`, and provide `mount_height_m` (center height in meters, typically `1.45`–`1.60`).
+- **WALL-MOUNTED ITEMS:** For wall TVs (`wall_tv_flat`), framed art (`wall_art_canvas`), wall mirrors (`wall_mirror_circular`), clocks (`wall_clock_minimal`), or floating shelves (`wall_shelf_floating`), set `placement_type: "wall"`, anchor to the exact wall (`back`/`left`/`right`/`front`), set accurate `wall_position_ratio`, and provide `mount_height_m` (center height in meters, typically `1.45`-`1.60`).
 
 {catalog_block}
 
@@ -403,7 +440,7 @@ def _extract_response_text(data: dict[str, Any]) -> str:
         )
 
     parts = (candidates[0].get("content") or {}).get("parts") or []
-    # Gemini 2.5 thinking models may emit thought parts with {"thought": true, "text": "..."}
+    # Thinking models may emit thought parts with {"thought": true, "text": "..."}
     text_chunks = [
         p["text"]
         for p in parts
@@ -429,7 +466,7 @@ def _extract_response_text(data: dict[str, Any]) -> str:
 
 
 def _call_gemini_vision(
-    image_paths: list[Path],
+    images: Sequence[ImageInput],
     photo_angles: list[str],
     prompt_text: str,
     api_key: str,
@@ -440,11 +477,14 @@ def _call_gemini_vision(
     """
     parts: list[dict[str, Any]] = [{"text": prompt_text}]
 
-    for idx, path in enumerate(image_paths):
+    for idx, source in enumerate(images):
         angle = photo_angles[idx] if idx < len(photo_angles) else "general"
         angle_desc = _ANGLE_DESCRIPTIONS.get(angle, _ANGLE_DESCRIPTIONS["general"])
         parts.append({"text": f"Image {idx + 1} — {angle_desc}"})
-        b64_data, mime = _encode_image_b64(path)
+        try:
+            b64_data, mime = _encode_image_b64(source)
+        except Exception as exc:
+            raise VisionAnalysisError(f"Failed to decode uploaded image #{idx + 1}: {exc}") from exc
         parts.append({"inline_data": {"mime_type": mime, "data": b64_data}})
 
     payload = {
@@ -459,7 +499,7 @@ def _call_gemini_vision(
     errors: list[str] = []
     logger.info(
         "[SPATIAL_PLANNER] Calling Gemini Vision with %d labeled photo(s) (angles=%s)...",
-        len(image_paths),
+        len(images),
         photo_angles,
     )
 
@@ -539,7 +579,7 @@ def _clamp_float(val: Any, default: float, lo: float, hi: float) -> float:
         f = float(val)
     except (TypeError, ValueError):
         return default
-    if not np.isfinite(f):
+    if not math.isfinite(f):
         return default
     return max(lo, min(hi, f))
 
@@ -555,7 +595,6 @@ def _break_relation_cycles(items: list[TopologicalFurnitureItem]) -> None:
             it.relative_to = None
             continue
 
-    # Detect and break cycles via DFS
     for start in items:
         visited: set[str] = {start.id}
         curr = start
@@ -570,7 +609,7 @@ def _break_relation_cycles(items: list[TopologicalFurnitureItem]) -> None:
 
 def _parse_and_validate_plan(
     raw: dict[str, Any],
-    image_paths: list[Path],
+    images: Sequence[ImageInput],
     detect_door: bool,
 ) -> TopologicalRoomPlan:
     # 1. Room type
@@ -592,13 +631,13 @@ def _parse_and_validate_plan(
             width_m=round(w, 2), length_m=round(l, 2), height_m=round(h, 2)
         )
 
-    # 3. Wall & floor colors (OpenCV K-Means fallback only if Gemini omits/invalidates hex)
+    # 3. Wall & floor colors (pure-Pillow fallback only if Gemini omits/invalidates hex)
     wall_hex = normalize_hex(raw.get("wall_color_hex"))
     floor_hex = normalize_hex(raw.get("floor_color_hex"))
     if wall_hex is None or floor_hex is None:
-        cv_wall, cv_floor = sample_wall_and_floor_colors_opencv(image_paths)
-        wall_hex = wall_hex or cv_wall
-        floor_hex = floor_hex or cv_floor
+        pil_wall, pil_floor = sample_wall_and_floor_colors_pillow(images)
+        wall_hex = wall_hex or pil_wall
+        floor_hex = floor_hex or pil_floor
 
     # 4. Door plan
     raw_door = raw.get("door") if isinstance(raw.get("door"), dict) else {}
@@ -782,17 +821,20 @@ def _parse_and_validate_plan(
 # ─── Public Entry Points ──────────────────────────────────────────────────────
 
 def analyze_room_photos(
-    image_paths: list[Path],
+    images: Optional[Sequence[ImageInput]] = None,
     photo_angles: Optional[list[str]] = None,
     room_dimensions: Optional[RoomDimensions] = None,
     estimate_dimensions: bool = False,
     detect_door: bool = True,
+    *,
+    image_paths: Optional[Sequence[ImageInput]] = None,
 ) -> TopologicalRoomPlan:
     """
-    Analyze 1–4 directional room photos with Gemini Vision and return a validated
-    TopologicalRoomPlan. Raises VisionAnalysisError on failure (never silent mock fallback).
+    Analyze 1-4 directional room photos (bytes or Paths) with Gemini Vision and return
+    a validated TopologicalRoomPlan. Raises VisionAnalysisError on failure.
     """
-    if not image_paths:
+    resolved_images = list(images if images is not None else (image_paths or []))
+    if not resolved_images:
         raise VisionAnalysisError("At least one room photo is required for analysis.")
 
     settings = get_settings()
@@ -804,58 +846,49 @@ def analyze_room_photos(
     )
     if not gemini_key:
         raise VisionAnalysisError(
-            "GEMINI_API_KEY is not configured. Set GEMINI_API_KEY in backend/.env to analyze room photos."
+            "GEMINI_API_KEY is not configured. Set GEMINI_API_KEY in environment variables or backend/.env to analyze room photos."
         )
 
     aligned_angles = list(photo_angles or [])
-    if len(aligned_angles) < len(image_paths):
-        aligned_angles.extend(["general"] * (len(image_paths) - len(aligned_angles)))
-    aligned_angles = aligned_angles[: len(image_paths)]
+    if len(aligned_angles) < len(resolved_images):
+        aligned_angles.extend(["general"] * (len(resolved_images) - len(aligned_angles)))
+    aligned_angles = aligned_angles[: len(resolved_images)]
 
     prompt_text = _build_vision_prompt(
-        image_count=len(image_paths),
+        image_count=len(resolved_images),
         room_dimensions=room_dimensions,
         estimate_dimensions=estimate_dimensions,
         detect_door=detect_door,
     )
 
     raw_payload = _call_gemini_vision(
-        image_paths=image_paths,
+        images=resolved_images,
         photo_angles=aligned_angles,
         prompt_text=prompt_text,
         api_key=gemini_key,
     )
     return _parse_and_validate_plan(
         raw=raw_payload,
-        image_paths=image_paths,
+        images=resolved_images,
         detect_door=detect_door,
     )
 
 
 def detect_room_contents(
-    image_paths: list[Path],
+    images: Optional[Sequence[ImageInput]] = None,
     photo_angles: Optional[list[str]] = None,
     room_dimensions: Optional[RoomDimensions] = None,
     estimate_dimensions: bool = False,
     detect_door: bool = True,
+    *,
+    image_paths: Optional[Sequence[ImageInput]] = None,
 ) -> TopologicalRoomPlan:
     """Compatibility alias for analyze_room_photos."""
     return analyze_room_photos(
-        image_paths=image_paths,
+        images=images,
         photo_angles=photo_angles,
         room_dimensions=room_dimensions,
         estimate_dimensions=estimate_dimensions,
         detect_door=detect_door,
-    )
-
-
-def plan_spatial_layout(*args: Any, **kwargs: Any) -> TopologicalRoomPlan:
-    """Compatibility alias for analyze_room_photos."""
-    image_paths = kwargs.get("image_paths", args[0] if args else [])
-    return analyze_room_photos(
         image_paths=image_paths,
-        photo_angles=kwargs.get("photo_angles"),
-        room_dimensions=kwargs.get("room_dimensions"),
-        estimate_dimensions=bool(kwargs.get("estimate_dimensions", False)),
-        detect_door=bool(kwargs.get("detect_door", True)),
     )

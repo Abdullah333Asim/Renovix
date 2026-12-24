@@ -1,74 +1,44 @@
-# Renovix System Architecture & Processing Workflow
+# Renovix Processing Workflow
 
-This document details the architectural pipeline and data transformation workflow executed by **Renovix** to transform 2D room photos and physical boundary dimensions into an interactive, parametric 3D digital twin.
+This document outlines the stateless request lifecycle executed by Renovix when converting 1 to 4 directional room photos into an interactive 3D room layout.
 
 ```mermaid
 flowchart TD
-    A[User / Frontend Studio] -->|1. Dimensions + Multi-Photo Upload| B[FastAPI Endpoint: /api/v1/rooms/generate]
-    B -->|2. Enqueue Job| C[JobManager / Async Background Task]
-    C -->|3. SSE Stream Events| A
-    
-    subgraph AI Computer Vision & 3D Pipeline
-        C --> D[Stage 1: SAM2 + Grounding DINO Object Detection]
-        D --> E[Multi-Image Spatial IoU & Visual Deduplication]
-        E --> F[Stage 2: LaMa Surface Inpainting]
-        F --> G[Stage 3: 3D Reconstruction / TripoSR + Templates]
-        G --> H[Stage 4: Spatial Planner & Collision Optimization]
-    end
-
-    H --> I[Scene Manifest JSON + Generated Assets]
-    I -->|4. Final Manifest & Asset URLs| A
-    A -->|5. Three.js Viewport & PBR Customizer| J[Interactive 3D Digital Twin]
+    A["PhotoWizardModal (Browser)"] -->|1. Offscreen Canvas Resize & JPEG Compress| B["POST /api/v1/rooms/generate (multipart/form-data)"]
+    B -->|2. In-Memory Validation & Read| C["stream_room_generation (Stateless SSE Generator)"]
+    C -->|3. status: queued & segmenting| A
+    C -->|4. Directional Prompts + Base64 Images| D["Gemini Vision API (gemini-3-flash-preview / fallback)"]
+    D -->|5. Validated TopologicalRoomPlan + Pillow Color Fallback| E["6-Pass Deterministic Spatial Solver"]
+    E -->|6. status: optimizing & ready + manifest + done| A
+    A -->|7. loadGeneratedScene Atomic Hydration| F["Three.js / React Three Fiber Viewport"]
 ```
 
----
+## Pipeline Stages
 
-## 🔄 End-to-End Pipeline Stages
+1. **Client-Side Compression (`frontend/src/utils/imageCompressor.ts`)**
+   - Decodes each uploaded image in the browser and resizes it via an offscreen `<canvas>` so its longest edge is at most `1280px`.
+   - Encodes as `image/jpeg` at quality `0.82` and steps down to `0.72` (and lower if needed) when combined payloads exceed `3.8 MB` so requests stay safely under Vercel's `4.5 MB` body limit.
 
-### Stage 1: Room Dimensions & Boundary Configuration
-- **Inputs**: Width ($X$), Length ($Z$), Height ($Y$) in meters or feet/inches, plus optional door placement specifications (wall alignment and offset).
-- **Function**: Establishes the real-world boundary bounding box for spatial planning and Three.js parametric shell generation.
+2. **In-Memory Request Ingestion (`backend/app/api/endpoints.py`)**
+   - Validates room dimensions, image count (1 to 4), MIME types (`image/jpeg`, `image/png`, `image/webp`), and directional `photo_angles`.
+   - Reads uploaded bytes purely in memory (`await upload.read()`) without writing to disk.
+   - Returns a FastAPI `StreamingResponse` with `media_type="text/event-stream"`, `Cache-Control: no-cache, no-transform`, and `X-Accel-Buffering: no`.
 
----
+3. **Topological Vision Analysis (`backend/app/pipeline/spatial_planner.py`)**
+   - Sends labeled directional photos to Gemini Vision in JSON mode (`gemini-3-flash-preview` first, falling back to `gemini-2.5-flash` / `gemini-2.5-pro` / `gemini-flash-latest` on retryable status codes).
+   - Validates all returned `template_id` and `material_preset` fields against the synchronized 35-item catalog and 13 presets (`catalog_registry.py`).
+   - Uses a pure-Pillow gray-world white-balanced median-cut sampler (`sample_wall_and_floor_colors_pillow`) as fallback if wall or floor hex colors are missing.
+   - Raises `VisionAnalysisError` on failure so the SSE stream emits an explicit `error` event rather than silently falling back to mock data.
 
-### Stage 2: Semantic Segmentation & Object Detection
-- **Models**: Grounding DINO (Open-Vocabulary Zero-Shot Object Detection) + Segment Anything Model 2 (SAM 2).
-- **Process**:
-  1. Identifies interior objects (beds, sofas, tables, chairs, monitors, lamps, etc.).
-  2. Generates precise RGBA cutouts and normalized bounding boxes $[x_{\min}, y_{\min}, x_{\max}, y_{\max}]$.
-  3. Samples dominant color and material properties from photo regions.
+4. **Deterministic 6-Pass Spatial Solver (`backend/app/pipeline/spatial_solver.py`)**
+   - Pass 1: Resolves door configuration and floor/wall clearance zones.
+   - Pass 2: Places primary floor anchors and wall-snapped items.
+   - Pass 3: Resolves relative placements (`left_of`, `right_of`, `in_front_of`, `underneath`).
+   - Pass 4: Mounts wall items flush against walls while avoiding doors and siblings.
+   - Pass 5: Stacks tabletop items (`placement_type == "surface"`) onto supporting surfaces.
+   - Pass 6: Iteratively resolves 2D OBB overlaps, enforces room bounds and door clearance, and synchronizes stacked children.
 
----
-
-### Stage 3: Multi-View Spatial & Visual NMS Deduplication
-- **Challenge**: When uploading multiple angles of a room, identical furniture items appear across multiple photos.
-- **Solution**:
-  1. Compares bounding box aspect ratios, class labels, and dominant RGB color vectors.
-  2. Merges duplicate candidate detections across views, preventing duplicated 3D meshes in the staging output.
-
----
-
-### Stage 4: Surface & Texture Inpainting (LaMa)
-- **Model**: Large Mask Inpainting (LaMa).
-- **Process**:
-  1. Inverts detected furniture masks to compute room background regions.
-  2. Inpaints occluded walls and floors behind removed objects to produce clean, high-resolution textures for the 3D room shell.
-
----
-
-### Stage 5: 3D Mesh Generation & Spatial Planning
-- **Mesh Synthesis**:
-  - **TripoSR AI Reconstruction**: Generates textured `.glb` models from segmented object cutouts.
-  - **Curated Template Catalog**: Maps detected labels to customizable parametric PBR templates (e.g., minimalist bed, ergonomic chair, study desk).
-- **Spatial Optimization**:
-  - Multimodal Vision LLM (Gemini 1.5/2.0 Pro/Flash or GPT-4o) or geometric projection calculates metric $[x, y, z]$ coordinates, bounding box extents, and $Y$-axis rotations.
-  - Aligns furniture flush against detected boundary walls and door clearances.
-
----
-
-### Stage 6: Real-Time SSE Stream & Interactive WebGL Studio
-- **Server-Sent Events (SSE)**: Streams progress percentage ($0\% \to 100\%$) and detected object metadata (`/api/v1/rooms/{id}/stream`) live to the client.
-- **Frontend Staging Studio**:
-  - OrbitControls, pan, zoom, contact shadows, and dimension overlays.
-  - PBR Material & Color customizer (Oak Wood, Walnut, Marble, Velvet, Brushed Metal, Leather, etc.).
-  - Wall-alignment snappers, live 90° rotation, and JSON scene layout export/import.
+5. **Client Stream Consumption & Scene Hydration (`frontend/src/services/api.ts`, `frontend/src/hooks/useSSE.ts`)**
+   - Reads SSE chunks incrementally from `fetch().body.getReader()` using a streaming `TextDecoder`.
+   - Supports immediate cancellation via `AbortController` when the user cancels or closes the wizard.
+   - Hydrates the Zustand room store atomically via `loadGeneratedScene` upon receiving the `manifest` event.

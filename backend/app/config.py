@@ -1,45 +1,51 @@
 """
-Application settings loaded from environment / .env file.
+Application settings loaded from environment variables and optional `.env` files.
 """
+from __future__ import annotations
+
 from functools import lru_cache
 from pathlib import Path
+
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_BACKEND_DIR = Path(__file__).resolve().parent.parent
+
+DEFAULT_CORS_ORIGINS: tuple[str, ...] = (
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:4173",
+    "https://renovix3d.vercel.app",
+)
+
+PRODUCTION_ORIGIN = "https://renovix3d.vercel.app"
 
 
 class Settings(BaseSettings):
-    # ── CORS ──────────────────────────────────────────────────────────────
-    # Plain string; split on commas at runtime via the cors_origins property
-    cors_origins_str: str = "http://localhost:5173"
+    # Comma-separated CORS origins (merged with production origin)
+    cors_origins_str: str = ",".join(DEFAULT_CORS_ORIGINS)
 
-    # ── Storage ───────────────────────────────────────────────────────────
-    storage_dir: Path = Path("./data")
-
-    # ── Pipeline mode ─────────────────────────────────────────────────────
+    # Pipeline mode identifier reported by health check
     pipeline_mode: str = "real"
 
-
-    # ── Hugging Face & Vision LLM Keys ───────────────────────────────────
-    huggingface_token: str = ""
+    # Gemini API key for Vision room analysis
     gemini_api_key: str = ""
-    openai_api_key: str = ""
-
-    # ── Model paths (Phase 3+) ────────────────────────────────────────────
-    sam2_checkpoint: Path = Path("./weights/sam2_hiera_large.pt")
-    grounding_dino_config: Path = Path("./weights/GroundingDINO_SwinT_OGC.cfg.py")
-    grounding_dino_checkpoint: Path = Path("./weights/groundingdino_swint_ogc.pth")
-    lama_model_dir: Path = Path("./weights/big-lama")
-    triposr_model_id: str = "stabilityai/TripoSR"
 
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(_BACKEND_DIR / ".env", ".env"),
         env_file_encoding="utf-8",
         case_sensitive=False,
-        extra="ignore",         # ← silently ignore unknown env vars
+        extra="ignore",
     )
 
     def get_cors_origins(self) -> list[str]:
-        """Return CORS origins as a list (split on commas)."""
-        return [o.strip() for o in self.cors_origins_str.split(",") if o.strip()]
+        """Return deduplicated CORS origins including the production domain."""
+        origins = [o.strip().rstrip("/") for o in self.cors_origins_str.split(",") if o.strip()]
+        for required in DEFAULT_CORS_ORIGINS:
+            if required not in origins:
+                origins.append(required)
+        if PRODUCTION_ORIGIN not in origins:
+            origins.append(PRODUCTION_ORIGIN)
+        return origins
 
 
 @lru_cache

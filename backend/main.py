@@ -1,21 +1,17 @@
 """
-Renovix FastAPI Application Entry Point
+Renovix FastAPI Application Entry Point (Stateless / Zero Disk Writes)
 """
 from __future__ import annotations
 
 import logging
-import logging.config
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
 
 from app.api.endpoints import router as rooms_router
 from app.config import get_settings
 
-# ── Structured logging ────────────────────────────────────────────────────────
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -26,26 +22,21 @@ logger = logging.getLogger(__name__)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Create storage directories on startup."""
     settings = get_settings()
-    settings.storage_dir.mkdir(parents=True, exist_ok=True)
-    (settings.storage_dir / "jobs").mkdir(parents=True, exist_ok=True)
-    logger.info("Storage dir: %s", settings.storage_dir.resolve())
-    logger.info("Pipeline mode: %s", settings.pipeline_mode)
+    logger.info("Renovix API startup (pipeline_mode=%s, stateless=true)", settings.pipeline_mode)
     yield
-    logger.info("Shutdown complete.")
+    logger.info("Renovix API shutdown complete.")
 
 
 app = FastAPI(
     title="Renovix API",
-    description="AI-Powered 3D Room Digital Twin & Spatial Interior Staging Engine",
+    description="3D Room Digital Twin & Spatial Interior Staging Engine",
     version="1.0.0",
     docs_url="/docs",
     redoc_url="/redoc",
     lifespan=lifespan,
 )
 
-# ── CORS ──────────────────────────────────────────────────────────────────────
 settings = get_settings()
 app.add_middleware(
     CORSMiddleware,
@@ -55,16 +46,11 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# ── Routers ───────────────────────────────────────────────────────────────────
 app.include_router(rooms_router)
 
-# ── Static file serving for generated assets (Phase 4) ───────────────────────
-_data_dir = settings.storage_dir
-_data_dir.mkdir(parents=True, exist_ok=True)
-app.mount("/data", StaticFiles(directory=str(_data_dir), html=False), name="data")
 
-# ── Health check ──────────────────────────────────────────────────────────────
 @app.get("/health", tags=["system"], summary="Health check")
+@app.get("/api/health", tags=["system"], summary="Health check (API prefix)")
 async def health():
     return {
         "status": "ok",
@@ -75,4 +61,5 @@ async def health():
 
 if __name__ == "__main__":
     import uvicorn
+
     uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)

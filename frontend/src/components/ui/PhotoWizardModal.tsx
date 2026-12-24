@@ -13,10 +13,11 @@ import {
   useRoomStore,
   type DirectionalPhotoAngle,
 } from '../../store/roomStore';
-import { generateRoom, type PhotoAngle } from '../../services/api';
+import type { PhotoAngle } from '../../services/api';
+import { useRoomGenerationStream } from '../../hooks/useSSE';
 
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
-const MAX_IMAGE_BYTES = 20 * 1024 * 1024; // 20 MB
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024; // 20 MB before client-side compression
 
 interface PhotoSlotConfig {
   angle: DirectionalPhotoAngle;
@@ -145,15 +146,17 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
     photoSlots,
     setPhotoSlot,
     jobStatus,
-    setJobStatus,
-    setActiveJobOptions,
     activeJobOptions,
   } = useRoomStore();
+
+  const { startGeneration, cancelGeneration, isStreaming } = useRoomGenerationStream();
 
   const headingId = useId();
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const cancelGenerationRef = useRef(cancelGeneration);
+  cancelGenerationRef.current = cancelGeneration;
   const step1HeadingRef = useRef<HTMLHeadingElement | null>(null);
   const step2HeadingRef = useRef<HTMLHeadingElement | null>(null);
   const fileInputRefs = useRef<Partial<Record<DirectionalPhotoAngle, HTMLInputElement | null>>>({});
@@ -171,25 +174,9 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
   // Drag-over & validation state
   const [dragOverAngle, setDragOverAngle] = useState<DirectionalPhotoAngle | null>(null);
   const [slotError, setSlotError] = useState<string | null>(null);
+  const [sessionError, setSessionError] = useState<string | null>(null);
 
-  // Submission & SSE tracking for this wizard session
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
-  const [sessionJobId, setSessionJobId] = useState<string | null>(null);
-
-  const isSessionStreaming = Boolean(
-    sessionJobId &&
-      jobStatus &&
-      jobStatus.jobId === sessionJobId &&
-      !['idle', 'ready', 'error'].includes(jobStatus.stage),
-  );
-  const isBusy = isSubmitting || isSessionStreaming;
-
-  const sessionError =
-    submitError ||
-    (sessionJobId && jobStatus && jobStatus.jobId === sessionJobId && jobStatus.stage === 'error'
-      ? jobStatus.error || jobStatus.message || 'Room analysis failed.'
-      : null);
+  const isBusy = isStreaming;
 
   // Manage object URLs cleanly so every replaced/removed/unmounted preview is revoked
   const previewUrls = useMemo(() => {
@@ -221,8 +208,8 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
     }
 
     const handleClose = () => {
-      // Guard against stale async 'close' events if the dialog is currently open
       if (dialog.open) return;
+      cancelGenerationRef.current();
       onCloseRef.current();
     };
     dialog.addEventListener('close', handleClose);
@@ -244,8 +231,9 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
         pressedOutside = isOutside(ev);
       };
       const onPointerUp = (ev: PointerEvent) => {
-        if (pressedOutside && isOutside(ev) && !dialog.dataset.busy) {
-          dialog.close();
+        if (pressedOutside && isOutside(ev)) {
+          cancelGenerationRef.current();
+          dialog.close('cancel');
         }
         pressedOutside = false;
       };
@@ -263,46 +251,15 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
     };
   }, []);
 
-  // Keep dataset.busy synchronized for fallback handler
-  useEffect(() => {
-    const dialog = dialogRef.current;
-    if (!dialog) return;
-    if (isBusy) {
-      dialog.dataset.busy = 'true';
-    } else {
-      delete dialog.dataset.busy;
-    }
-  }, [isBusy]);
-
-  // Automatically close modal and focus 3D viewport when this session's manifest completes
-  useEffect(() => {
-    if (
-      sessionJobId &&
-      jobStatus &&
-      jobStatus.jobId === sessionJobId &&
-      jobStatus.stage === 'ready'
-    ) {
-      const dialog = dialogRef.current;
-      if (dialog && dialog.open) {
-        dialog.close('ready');
-      } else {
-        onClose();
-      }
-      requestAnimationFrame(() => {
-        document.getElementById('viewport')?.focus();
-      });
-    }
-  }, [sessionJobId, jobStatus, onClose]);
-
   const requestDismiss = useCallback(() => {
-    if (isBusy) return;
+    cancelGeneration();
     const dialog = dialogRef.current;
     if (dialog && dialog.open) {
       dialog.close('cancel');
     } else {
       onClose();
     }
-  }, [isBusy, onClose]);
+  }, [cancelGeneration, onClose]);
 
   const handleGoToStep = (nextStep: 1 | 2) => {
     if (isBusy) return;
@@ -319,7 +276,7 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
 
   const assignFileToSlot = (angle: DirectionalPhotoAngle, file: File | null) => {
     setSlotError(null);
-    setSubmitError(null);
+    setSessionError(null);
     if (!file) {
       setPhotoSlot(angle, null);
       return;
@@ -347,7 +304,7 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
   const handleBuildRoom = async () => {
     if (isBusy) return;
     setSlotError(null);
-    setSubmitError(null);
+    setSessionError(null);
 
     if (!photoSlots.back) {
       setSlotError('Add a Back Wall photo before building the room.');
@@ -368,57 +325,37 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
     const safeL = Math.max(1, Math.min(30, Number.isFinite(lengthM) ? lengthM : dimensions.lengthM));
     const safeH = Math.max(1.5, Math.min(10, Number.isFinite(heightM) ? heightM : dimensions.heightM));
 
-    setIsSubmitting(true);
-    setSessionJobId(null);
-    setActiveJobOptions({ detectDoor, estimateDimensions });
+    const result = await startGeneration({
+      dimensions: { widthM: safeW, lengthM: safeL, heightM: safeH },
+      images: orderedFiles,
+      photoAngles: orderedAngles,
+      estimateDimensions,
+      detectDoor,
+    });
 
-    try {
-      const res = await generateRoom({
-        dimensions: { widthM: safeW, lengthM: safeL, heightM: safeH },
-        images: orderedFiles,
-        photoAngles: orderedAngles,
-        estimateDimensions,
-        detectDoor,
+    if (result.outcome === 'ready') {
+      const dialog = dialogRef.current;
+      if (dialog && dialog.open) {
+        dialog.close('ready');
+      } else {
+        onClose();
+      }
+      requestAnimationFrame(() => {
+        document.getElementById('viewport')?.focus();
       });
-      setSessionJobId(res.jobId);
-      setJobStatus({
-        jobId: res.jobId,
-        stage: 'queued',
-        progress: 5,
-        message: 'Queued…',
-      });
-    } catch (err: unknown) {
-      const message =
-        err instanceof Error ? err.message : 'Failed to submit room photos.';
-      setSubmitError(message);
-      setJobStatus({
-        jobId: '',
-        stage: 'error',
-        progress: 0,
-        message: 'Submission failed',
-        error: message,
-      });
-    } finally {
-      setIsSubmitting(false);
+    } else if (result.outcome === 'error') {
+      setSessionError(result.error || 'Room analysis failed.');
     }
   };
 
   const progressValue =
-    isSubmitting
-      ? 4
-      : sessionJobId && jobStatus && jobStatus.jobId === sessionJobId
-        ? jobStatus.progress
-        : 0;
+    isBusy && jobStatus ? jobStatus.progress : 0;
 
   const progressMessage =
-    isSubmitting
-      ? 'Uploading photos…'
-      : sessionJobId && jobStatus && jobStatus.jobId === sessionJobId
-        ? jobStatus.message || 'Analyzing photos…'
-        : 'Preparing…';
+    isBusy && jobStatus?.message ? jobStatus.message : 'Preparing…';
 
   const dialogClosedByAttr = {
-    closedby: isBusy ? 'none' : 'any',
+    closedby: 'any',
   } as Record<string, string>;
 
   const modalContent = (
@@ -427,10 +364,8 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
       id="photo-wizard-dialog"
       className="pw-dialog"
       aria-labelledby={headingId}
-      onCancel={(e) => {
-        if (isBusy) {
-          e.preventDefault();
-        }
+      onCancel={() => {
+        cancelGeneration();
       }}
       {...dialogClosedByAttr}
     >
@@ -475,9 +410,8 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
           type="button"
           className="fp-close-button"
           onClick={requestDismiss}
-          disabled={isBusy}
-          aria-label="Close photo import dialog"
-          title={isBusy ? 'Wait for room build to finish' : 'Close (Esc)'}
+          aria-label={isBusy ? 'Cancel and close photo import dialog' : 'Close photo import dialog'}
+          title={isBusy ? 'Cancel build and close (Esc)' : 'Close (Esc)'}
         >
           <X size={16} aria-hidden="true" />
         </button>
@@ -779,16 +713,26 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
           </>
         ) : (
           <>
-            <button
-              type="button"
-              id="pw-back-btn"
-              className="pw-btn-secondary"
-              disabled={isBusy}
-              onClick={() => handleGoToStep(1)}
-            >
-              <ArrowLeft size={13} aria-hidden="true" />
-              <span>Back</span>
-            </button>
+            {isBusy ? (
+              <button
+                type="button"
+                id="pw-cancel-build-btn"
+                className="pw-btn-secondary"
+                onClick={cancelGeneration}
+              >
+                Cancel
+              </button>
+            ) : (
+              <button
+                type="button"
+                id="pw-back-btn"
+                className="pw-btn-secondary"
+                onClick={() => handleGoToStep(1)}
+              >
+                <ArrowLeft size={13} aria-hidden="true" />
+                <span>Back</span>
+              </button>
+            )}
             <div className="pw-footer-right">
               <span className="pw-footer-meta">
                 {estimateDimensions

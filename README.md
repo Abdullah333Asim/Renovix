@@ -1,80 +1,64 @@
-# Renovix 🏠✨
+# Renovix
 
-> **Renovix is an AI-powered 3D room renovation and spatial staging studio that transforms 2D photos into an interactive, parametric 3D digital twin.**
+Live application: [https://renovix3d.vercel.app](https://renovix3d.vercel.app)
 
-[![FastAPI](https://img.shields.io/badge/FastAPI-1.0.0-009688.svg?style=flat&logo=FastAPI&logoColor=white)](https://fastAPI.tiangolo.com)
-[![React](https://img.shields.io/badge/React-19-61DAFB.svg?style=flat&logo=React&logoColor=black)](https://react.dev)
-[![Three.js](https://img.shields.io/badge/Three.js-r185-000000.svg?style=flat&logo=three.js&logoColor=white)](https://threejs.org)
-[![TailwindCSS](https://img.shields.io/badge/TailwindCSS-v4-38B2AC.svg?style=flat&logo=tailwind-css&logoColor=white)](https://tailwindcss.com)
+Renovix is a desktop 3D room planner and interior staging studio built with React, Three.js (React Three Fiber), and FastAPI. Users can construct rectangular or custom-polygon rooms, generate initial 3D room layouts from 1 to 4 directional room photos via Gemini Vision and a deterministic 6-pass spatial solver, import custom `.glb`/`.gltf` models, and edit furniture placement, finishes, and lighting directly in the browser.
 
----
+## Features
 
-## 🌟 Key Features
+- **Photo-to-3D Room Generation**: Upload 1 to 4 directional room photos (Back, Left, Right, Front walls). Photos are resized and JPEG-compressed in the browser via an offscreen `<canvas>` (max 1280px edge, automatically staying below Vercel's 4.5 MB request limit), analyzed in memory by Gemini Vision against a 35-item furniture catalog, and positioned by a deterministic 6-pass 2D OBB spatial solver.
+- **Stateless Single-Request SSE Streaming**: `POST /api/v1/rooms/generate` processes uploads strictly in memory with zero disk writes and streams live `status`, `manifest`, `done`, and `error` Server-Sent Events directly over the response body, with client-side `AbortController` cancellation.
+- **Parametric Room & Custom Floorplans**: Configure rectangular room dimensions in metric or imperial units, draw custom polygon floorplans, adjust wall and floor colors, and configure door wall, offset, width, and swing direction.
+- **Interactive 3D Viewport**: Orbit, top-down, and walkthrough camera modes, wall cutaway visibility, snapping and collision clamping for floor, wall-mounted, and stackable tabletop items, plus undo/redo history and JSON project save/load.
+- **Furniture Catalog & Custom Models**: 35 procedural furniture templates with 13 material presets, custom color tinting, and local `.glb`/`.gltf` model import.
 
-* **Multi-View Photo Ingestion & Detection**: Upload up to 4 photos of any room (JPG, PNG, WebP).
-* **AI Computer Vision Pipeline**:
-  * **SAM 2 & Grounding DINO**: Zero-shot semantic segmentation and 2D bounding box detection.
-  * **Spatial IoU & Visual NMS Deduplication**: Multi-image furniture deduplication prevents duplicate items across camera angles.
-  * **LaMa Inpainting**: Reconstructs occluded walls and floor textures behind detected furniture.
-  * **TripoSR & Procedural Catalog**: High-fidelity 3D mesh generation paired with curated parametric PBR templates.
-  * **Multimodal Spatial Planner**: Vision LLM (Gemini / GPT-4o) or geometric fallbacks for real-world coordinate mapping and collision resolution.
-* **Interactive 3D WebGL Studio**:
-  * Real-time 3D orbit controls, panning, zoom, floor grid, and dimensional wall annotations.
-  * Parametric room resizing (metric & imperial) with door placement configuration.
-  * Object Inspector with live transform gizmos, wall alignment snappers, custom hex color picking, and PBR material swatches (Oak Wood, Walnut, Marble, Velvet, Brushed Metal, Leather, etc.).
-* **Real-time Streaming**: Server-Sent Events (SSE) provide live progress and detection reviews as the AI processes the scene.
+## Architecture
 
----
-
-## 🏗️ Architecture Overview
-
-```
-Renovix Repository
-├── backend/                  # FastAPI 1.0.0 Backend Engine
+```text
+Renovix/
+├── api/
+│   └── index.py                     # Vercel Python entrypoint exporting FastAPI `app`
+├── backend/
 │   ├── app/
-│   │   ├── api/              # REST & SSE streaming endpoints (/api/v1/rooms)
-│   │   ├── core/             # Background job manager & SSE event bus
-│   │   ├── pipeline/         # SAM2, Grounding DINO, LaMa, TripoSR, Spatial Planner
-│   │   ├── storage/          # Local dynamic file storage
-│   │   ├── config.py         # Dynamic configuration & environment settings
-│   │   └── schemas.py        # Pydantic data contracts
-│   ├── data/                 # Dynamic storage for uploads, masks, meshes & assets
-│   ├── tests/                # Pipeline & deduplication test suites
-│   ├── requirements.txt      # Python dependencies
-│   └── main.py               # Renovix API entry point & OpenAPI metadata
-│
-└── frontend/                 # React 19 + Vite + Three.js Studio
-    ├── src/
-    │   ├── catalog/          # Procedural furniture library & PBR material presets
-    │   ├── components/
-    │   │   ├── canvas/       # Three.js / React Three Fiber 3D scene & meshes
-    │   │   └── ui/           # Dimension panel, photo dropzone, status & inspector
-    │   ├── hooks/            # SSE real-time stream hook
-    │   ├── store/            # Zustand room and stage state management
-    │   ├── types/            # Shared TypeScript data types
-    │   └── App.tsx           # Renovix Studio layout
-    ├── package.json          # renovix-frontend dependencies & scripts
-    └── index.html            # Renovix Studio web entry point & OpenGraph metadata
+│   │   ├── api/endpoints.py         # POST /api/v1/rooms/generate (in-memory SSE)
+│   │   ├── core/job_manager.py      # Stateless async SSE pipeline orchestrator
+│   │   ├── pipeline/
+│   │   │   ├── catalog_registry.py  # 35 furniture templates + 13 material presets
+│   │   │   ├── spatial_planner.py   # Gemini Vision client + pure-Pillow color fallback
+│   │   │   └── spatial_solver.py    # Deterministic 6-pass 2D OBB layout solver
+│   │   ├── config.py                # Environment & CORS configuration
+│   │   └── schemas.py               # Pydantic request/response and manifest contracts
+│   ├── data/test/test_room.jpg      # Sample test photo for verification
+│   ├── tests/test_spatial_solver.py # Catalog sync, solver, SSE, and live Vision tests
+│   ├── main.py                      # FastAPI app, CORS, /health & /api/health
+│   └── requirements.txt             # Local backend Python dependencies
+├── frontend/
+│   ├── public/                      # Favicon, robots.txt, sitemap.xml
+│   ├── src/
+│   │   ├── catalog/                 # 35 procedural templates & material presets
+│   │   ├── components/
+│   │   │   ├── canvas/              # Three.js / R3F viewport, room shell, meshes
+│   │   │   └── ui/                  # Toolbar, panels, inspector, photo & floorplan modals
+│   │   ├── hooks/useSSE.ts          # Single-request fetch stream hook & manifest hydration
+│   │   ├── services/api.ts          # Same-origin SSE fetch client
+│   │   ├── store/roomStore.ts       # Zustand scene state, physics clamping, history
+│   │   └── utils/                   # Canvas image compressor, OBB geometry, serializers
+│   ├── index.html                   # Metadata, Open Graph, Twitter Card, JSON-LD
+│   └── vite.config.ts               # Dev server proxy (/api and /health -> 127.0.0.1:8000)
+├── .python-version                  # Pinned Python 3.12 runtime for Vercel
+├── requirements.txt                 # Minimal serverless runtime dependencies for Vercel
+└── vercel.json                      # Unified Vite static build + Python serverless rewrites
 ```
 
----
+## Local Development
 
-## 🚀 Getting Started
+### Prerequisites
 
-### 1. Clone the Repository
+- Python 3.12+ (3.10+ supported)
+- Node.js 20+ and npm
+- A Google AI Studio API key (`GEMINI_API_KEY`) for photo-to-3D generation
 
-```bash
-git clone https://github.com/your-username/renovix.git
-cd renovix
-```
-
----
-
-### 2. Backend Setup
-
-#### Prerequisites
-* Python 3.10+ (Python 3.11 recommended)
-* Virtual environment (`venv` or `conda`)
+### 1. Backend
 
 ```bash
 cd backend
@@ -83,73 +67,68 @@ python -m venv .venv
 # Windows (PowerShell)
 .\.venv\Scripts\Activate.ps1
 
-# Linux / macOS
+# macOS / Linux
 source .venv/bin/activate
 
-# Install dependencies
 pip install -r requirements.txt
-```
-
-#### Configuration
-Copy `.env.example` to `.env` and configure your API keys (optional):
-```bash
 cp .env.example .env
+# Edit backend/.env and set GEMINI_API_KEY
+
+uvicorn main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-#### Run the Renovix API
-```bash
-python main.py
-# Or with uvicorn directly:
-uvicorn main:app --reload --host 0.0.0.0 --port 8000
-```
-API Documentation (Swagger UI): `http://localhost:8000/docs`
+Health checks:
+- `http://127.0.0.1:8000/health`
+- `http://127.0.0.1:8000/api/health`
+- OpenAPI docs: `http://127.0.0.1:8000/docs`
 
----
-
-### 3. Frontend Setup
-
-#### Prerequisites
-* Node.js 18+ (Node.js 20+ recommended)
-* npm / pnpm / yarn
+### 2. Frontend
 
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
 
-The Renovix Studio will be available at `http://localhost:5173`.
+Open `http://localhost:5173`. Vite proxies `/api` and `/health` to `http://127.0.0.1:8000`, so no `VITE_API_BASE_URL` override is needed during local development.
 
----
-
-## 📡 API Reference
+## API Reference
 
 | Method | Endpoint | Description |
-|---|---|---|
-| `POST` | `/api/v1/rooms/generate` | Submit room dimensions and multi-photo upload to queue AI staging job. |
-| `GET` | `/api/v1/rooms/{id}/stream` | SSE stream emitting live progress, stage transitions, and detections. |
-| `GET` | `/api/v1/rooms/{id}/manifest` | Retrieve complete 3D scene manifest (furniture positions, dimensions, textures). |
-| `GET` | `/api/v1/rooms/{id}/detections` | Retrieve detection review payload with thumbnails, bounding boxes, and confidences. |
-| `GET` | `/health` | Server health check endpoint. |
+| --- | --- | --- |
+| `POST` | `/api/v1/rooms/generate` | Accepts multipart form data (`width_m`, `length_m`, `height_m`, `estimate_dimensions`, `detect_door`, `photo_angles`, and 1–4 `images`) and streams `text/event-stream` SSE events (`status`, `manifest`, `done`, or `error`). |
+| `GET` | `/health` | Returns service status JSON (`200 OK`). |
+| `GET` | `/api/health` | Same health check under the `/api` prefix (`200 OK`). |
 
----
+## Vercel Deployment
 
-## 🧪 Verification & Testing
+Renovix deploys both the React/Vite frontend and the FastAPI backend inside a single Vercel project using the root `vercel.json`, `api/index.py`, `requirements.txt`, and `.python-version`:
 
-### Frontend Type Check
+1. Import the repository into Vercel with the repository root as the Project Root Directory.
+2. Add the environment variable `GEMINI_API_KEY` in **Project Settings -> Environment Variables**.
+3. Deploy. Vercel runs `cd frontend && npm ci && npm run build`, publishes static assets from `frontend/dist`, deploys `api/index.py` as a Python serverless function (`maxDuration: 300`, excluding frontend/test/data files), and routes `/api/*` and `/health` to FastAPI while serving the SPA from `/index.html`.
+
+## Verification
+
+### Backend
+
+```bash
+# Verify Vercel entrypoint imports cleanly from repo root
+python -c "from api.index import app; print(app.title)"
+
+# Run catalog sync, spatial solver, streaming SSE, Pillow fallback, and live Vision tests
+backend/.venv/Scripts/python.exe backend/tests/test_spatial_solver.py
+```
+
+### Frontend
+
 ```bash
 cd frontend
 npx tsc --noEmit
+npx tsc --noEmit -p tsconfig.app.json
+npm run build
 ```
 
-### Backend Test Suite
-```bash
-cd backend
-python tests/test_fixes.py
-python tests/test_multi_image_dedup.py
-```
+## License
 
----
-
-## 📄 License
-MIT License. Built for modern spatial computing and AI interior design.
+MIT

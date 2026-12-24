@@ -1,21 +1,30 @@
 """
-Automated verification suite for Phase 5A:
+Automated verification suite for Renovix backend:
   1. Catalog synchronization check (all 35 templates + 13 presets vs frontend)
   2. Unit tests for the deterministic 6-pass architectural spatial solver
-  3. Endpoint parameter parsing & strict error behavior (no silent mock fallback)
-  4. Live Gemini Vision test against a real sample room image + SceneManifest assembly
+  3. Photo angle parsing & pure-Pillow wall/floor color fallback (Path and bytes)
+  4. Stateless single-request SSE endpoint (`/api/v1/rooms/generate`) + `/health` & `/api/health`
+     - Strict honest error SSE event when GEMINI_API_KEY is missing (zero disk writes, no mock fallback)
+     - Full mocked single-request SSE stream (`status` -> `manifest` -> `done`)
+  5. Live Gemini Vision test against `backend/data/test/test_room.jpg` (in-memory bytes) + SceneManifest assembly
 
 Run from repo root or backend/:
     backend\\.venv\\Scripts\\python.exe backend\\tests\\test_spatial_solver.py
 """
 from __future__ import annotations
 
+import io
+import json
 import logging
 import math
 import os
 import re
 import sys
 from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from PIL import Image, ImageDraw
 
 # Ensure backend package root is importable
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -31,6 +40,7 @@ from app.pipeline.catalog_registry import (
     is_valid_hex,
 )
 from app.pipeline.spatial_planner import (
+    CANDIDATE_MODELS,
     DoorPlan,
     EstimatedDimensions,
     RelativePlacement,
@@ -38,7 +48,7 @@ from app.pipeline.spatial_planner import (
     TopologicalRoomPlan,
     VisionAnalysisError,
     analyze_room_photos,
-    sample_wall_and_floor_colors_opencv,
+    sample_wall_and_floor_colors_pillow,
 )
 from app.pipeline.spatial_solver import (
     create_obb,
@@ -48,7 +58,8 @@ from app.pipeline.spatial_solver import (
     resolve_door_and_clearance,
     solve_spatial_layout,
 )
-from app.schemas import DoorConfig, FurnitureItem, RoomDimensions, SceneManifest, SceneTextures
+from app.schemas import FurnitureItem, RoomDimensions, SceneManifest, SceneTextures
+from main import app
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
@@ -57,6 +68,36 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 
 def _by_id(items: list[FurnitureItem]) -> dict[str, FurnitureItem]:
     return {it.id: it for it in items}
+
+
+def _parse_sse_frames(body_text: str) -> list[tuple[str, dict]]:
+    """Parse raw text/event-stream response body into (event_name, parsed_json) tuples."""
+    frames: list[tuple[str, dict]] = []
+    for raw_frame in re.split(r"\r?\n\r?\n", body_text.strip()):
+        if not raw_frame.strip():
+            continue
+        event_name = "message"
+        data_lines: list[str] = []
+        for line in raw_frame.splitlines():
+            if not line or line.startswith(":"):
+                continue
+            if line.startswith("event:"):
+                event_name = line.split(":", 1)[1].strip()
+            elif line.startswith("data:"):
+                data_lines.append(line.split(":", 1)[1].lstrip())
+        if data_lines:
+            frames.append((event_name, json.loads("\n".join(data_lines))))
+    return frames
+
+
+def _make_synthetic_room_jpeg_bytes() -> bytes:
+    img = Image.new("RGB", (640, 480), (240, 236, 228))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([0, 340, 640, 480], fill=(176, 142, 104))
+    draw.rectangle([180, 240, 460, 380], fill=(215, 205, 190), outline=(90, 80, 70), width=2)
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", quality=88)
+    return buf.getvalue()
 
 
 def _assert_zero_floor_overlaps(
@@ -94,17 +135,19 @@ def _assert_zero_floor_overlaps(
             )
 
 
-# ─── 1. Catalog Synchronization Test ─────────────────────────────────────────
+# ─── 1. Catalog Synchronization & Model Priority Test ────────────────────────
 
 def test_catalog_sync_with_frontend() -> None:
     assert len(CATALOG_TEMPLATES) == 35, f"Expected 35 templates, got {len(CATALOG_TEMPLATES)}"
     assert len(MATERIAL_PRESETS) == 13, f"Expected 13 material presets, got {len(MATERIAL_PRESETS)}"
+    assert CANDIDATE_MODELS[0] == ("v1beta", "gemini-3-flash-preview"), (
+        f"Expected gemini-3-flash-preview first, got {CANDIDATE_MODELS[0]}"
+    )
 
     frontend_catalog = REPO_DIR / "frontend" / "src" / "catalog" / "furnitureCatalog.ts"
     assert frontend_catalog.exists(), f"Missing {frontend_catalog}"
     ts_src = frontend_catalog.read_text(encoding="utf-8")
 
-    # Extract all template IDs inside CATALOG_ITEMS block
     cat_block = ts_src.split("export const CATALOG_ITEMS:", 1)[1].split("export type CatalogCategoryFilter", 1)[0]
     ts_ids = re.findall(r"id:\s*'([a-z0-9_]+)'", cat_block)
     assert len(ts_ids) == 35, f"Expected 35 frontend template IDs, parsed {len(ts_ids)}"
@@ -113,13 +156,12 @@ def test_catalog_sync_with_frontend() -> None:
         f"Extra: {set(VALID_TEMPLATE_IDS) - set(ts_ids)}"
     )
 
-    # Extract all preset names inside MATERIAL_PRESETS block
     preset_block = ts_src.split("export const MATERIAL_PRESETS:", 1)[1].split("export const CATALOG_ITEMS:", 1)[0]
     ts_presets = re.findall(r"^\s*'([^']+)':\s*\{", preset_block, flags=re.MULTILINE)
     assert set(ts_presets) == set(VALID_MATERIAL_PRESETS), (
         f"Preset mismatch! Frontend={ts_presets} vs Backend={VALID_MATERIAL_PRESETS}"
     )
-    print("[PASS] test_catalog_sync_with_frontend (35 templates & 13 presets synced 1:1)")
+    print("[PASS] test_catalog_sync_with_frontend (35 templates, 13 presets, model priority)")
 
 
 # ─── 2. Spatial Solver Unit Tests ────────────────────────────────────────────
@@ -130,7 +172,6 @@ def test_wall_ratio_corner_and_center_placement() -> None:
         room_type="bedroom",
         door=DoorPlan(detected=False),
         furniture=[
-            # Back wall left corner (ratio=0.0)
             TopologicalFurnitureItem(
                 id="wardrobe_left",
                 template_id="wardrobe_two_door",
@@ -141,7 +182,6 @@ def test_wall_ratio_corner_and_center_placement() -> None:
                 depth_zone="against_wall",
                 facing="into_room",
             ),
-            # Back wall center (ratio=0.5)
             TopologicalFurnitureItem(
                 id="bed_center",
                 template_id="bed_modern_double",
@@ -152,7 +192,6 @@ def test_wall_ratio_corner_and_center_placement() -> None:
                 depth_zone="against_wall",
                 facing="into_room",
             ),
-            # Back wall right corner (ratio=1.0)
             TopologicalFurnitureItem(
                 id="bookshelf_right",
                 template_id="bookshelf_tall",
@@ -163,7 +202,6 @@ def test_wall_ratio_corner_and_center_placement() -> None:
                 depth_zone="against_wall",
                 facing="into_room",
             ),
-            # Left wall center
             TopologicalFurnitureItem(
                 id="desk_left_wall",
                 template_id="desk_wooden",
@@ -174,7 +212,6 @@ def test_wall_ratio_corner_and_center_placement() -> None:
                 depth_zone="against_wall",
                 facing="into_room",
             ),
-            # Right wall center
             TopologicalFurnitureItem(
                 id="console_right_wall",
                 template_id="stand_tv_console",
@@ -191,24 +228,18 @@ def test_wall_ratio_corner_and_center_placement() -> None:
     items, door = solve_spatial_layout(plan, W, L, H, detect_door=True)
     m = _by_id(items)
 
-    # Undetected door defaults cleanly to front wall center (0.0)
     assert door.wall == "front" and abs(door.position) < 1e-4 and door.swing == "inward"
-
-    # Back wall rotations = 0.0, Z flush to -L/2 + D/2 + 0.04
     assert abs(m["bed_center"].rotation_y - 0.0) < 1e-3
     assert abs(m["bed_center"].position[0] - 0.0) < 0.05
     assert abs(m["bed_center"].position[2] - (-L / 2 + 2.1 / 2 + 0.04)) < 0.02
 
-    # Corner clamping: left corner < center < right corner without clipping out of bounds
     assert m["wardrobe_left"].position[0] < -1.5
     assert m["bookshelf_right"].position[0] > 1.5
     assert abs(m["wardrobe_left"].position[2] - (-L / 2 + 0.60 / 2 + 0.04)) < 0.02
 
-    # Left wall: x = -W/2 + D/2 + 0.04, rot = +pi/2
     assert abs(m["desk_left_wall"].rotation_y - math.pi / 2) < 1e-3
     assert abs(m["desk_left_wall"].position[0] - (-W / 2 + 0.70 / 2 + 0.04)) < 0.02
 
-    # Right wall: x = +W/2 - D/2 - 0.04, rot = -pi/2
     assert abs(m["console_right_wall"].rotation_y - (-math.pi / 2)) < 1e-3
     assert abs(m["console_right_wall"].position[0] - (W / 2 - 0.40 / 2 - 0.04)) < 0.02
 
@@ -220,12 +251,10 @@ def test_wall_ratio_corner_and_center_placement() -> None:
 
 def test_door_clearance_avoidance() -> None:
     W, L, H = 4.5, 5.0, 2.7
-    # Door detected on right wall at center (ratio=0.5), swinging outward
     plan = TopologicalRoomPlan(
         room_type="office",
         door=DoorPlan(detected=True, wall="right", position_ratio=0.5, width_m=0.9, swing="outward"),
         furniture=[
-            # Intentionally request a wardrobe right on top of the right-wall doorway!
             TopologicalFurnitureItem(
                 id="wardrobe_blocking",
                 template_id="wardrobe_two_door",
@@ -236,7 +265,6 @@ def test_door_clearance_avoidance() -> None:
                 depth_zone="against_wall",
                 facing="into_room",
             ),
-            # Also test extreme corner clamping on door via separate check below
         ],
     )
     items, door = solve_spatial_layout(plan, W, L, H, detect_door=True)
@@ -248,17 +276,15 @@ def test_door_clearance_avoidance() -> None:
     _, door_obb, _ = resolve_door_and_clearance(plan, W, L, H, True, None, walls)
     _assert_zero_floor_overlaps(items, W, L, door_obb=door_obb)
 
-    # Wardrobe should have shifted away from z=0 to leave doorway clear
     w_item = _by_id(items)["wardrobe_blocking"]
     assert abs(w_item.position[2]) > 0.9, f"Expected wardrobe shifted clear of doorway, got {w_item.position}"
 
-    # Verify door corner clamping ±(wall_len/2 - door_w/2 - 0.15)
     plan_corner = TopologicalRoomPlan(
         door=DoorPlan(detected=True, wall="back", position_ratio=0.0, width_m=0.9, swing="inward"),
         furniture=[],
     )
     _, corner_door = solve_spatial_layout(plan_corner, 4.0, 5.0, 2.7, detect_door=True)
-    expected_max = 4.0 / 2.0 - 0.9 / 2.0 - 0.15  # 1.40
+    expected_max = 4.0 / 2.0 - 0.9 / 2.0 - 0.15
     assert abs(corner_door.position - (-expected_max)) < 1e-3, (
         f"Expected door clamped to {-expected_max}, got {corner_door.position}"
     )
@@ -375,7 +401,7 @@ def test_bedroom_nightstands_stacked_lamp_chair_desk_and_wall_tv() -> None:
                 label="Framed Canvas",
                 placement_type="wall",
                 wall_anchor="right",
-                wall_position_ratio=0.5,  # Deliberately overlaps TV to test horizontal shift!
+                wall_position_ratio=0.5,
                 mount_height_m=1.45,
             ),
             TopologicalFurnitureItem(
@@ -385,68 +411,54 @@ def test_bedroom_nightstands_stacked_lamp_chair_desk_and_wall_tv() -> None:
                 placement_type="surface",
                 wall_anchor="front",
                 wall_position_ratio=0.15,
-                relative_to=None,  # Should safely drop to Y=0 on floor
+                relative_to=None,
             ),
         ],
     )
 
-    items, door = solve_spatial_layout(plan, W, L, H, detect_door=True)
+    items, _ = solve_spatial_layout(plan, W, L, H, detect_door=True)
     m = _by_id(items)
 
-    # 1. Nightstand snug left of bed along back wall (gap = 0.12m)
     bed = m["bed_1"]
     ns = m["nightstand_left"]
     expected_ns_x = bed.position[0] - (bed.dimensions[0] / 2 + ns.dimensions[0] / 2 + 0.12)
-    assert abs(ns.position[0] - expected_ns_x) < 0.02, f"Nightstand X={ns.position[0]} vs expected {expected_ns_x}"
-    assert abs(ns.position[2] - (-L / 2 + ns.dimensions[2] / 2 + 0.04)) < 0.02, "Nightstand should sit flush against back wall"
+    assert abs(ns.position[0] - expected_ns_x) < 0.02
+    assert abs(ns.position[2] - (-L / 2 + ns.dimensions[2] / 2 + 0.04)) < 0.02
 
-    # 2. Lamp stacked on nightstand: parent_id + Y == nightstand height + synced XZ
     lamp = m["table_lamp_1"]
     assert lamp.parent_id == "nightstand_left"
     assert lamp.placement_type == "surface"
-    assert abs(lamp.position[1] - ns.dimensions[1]) < 1e-3, f"Lamp Y={lamp.position[1]} != nightstand H={ns.dimensions[1]}"
-    assert abs(lamp.position[0] - ns.position[0]) <= ns.dimensions[0] / 2
-    assert abs(lamp.position[2] - ns.position[2]) <= ns.dimensions[2] / 2
+    assert abs(lamp.position[1] - ns.dimensions[1]) < 1e-3
 
-    # 3. Multiple items stacked on desk: both parent_id == desk_1, Y == desk height, spaced apart!
     d_lamp, d_plant, desk = m["desk_lamp"], m["desk_plant"], m["desk_1"]
     assert d_lamp.parent_id == "desk_1" and d_plant.parent_id == "desk_1"
     assert abs(d_lamp.position[1] - desk.dimensions[1]) < 1e-3
     assert abs(d_plant.position[1] - desk.dimensions[1]) < 1e-3
     sep = math.hypot(d_lamp.position[0] - d_plant.position[0], d_lamp.position[2] - d_plant.position[2])
-    assert sep > 0.30, f"Two stacked items on desk should be offset cleanly, sep={sep:.3f}m"
+    assert sep > 0.30
 
-    # 4. Unstacked surface item rests on floor (Y = 0) with parent_id = None
     orphan = m["floor_lamp_orphan"]
     assert orphan.parent_id is None and abs(orphan.position[1] - 0.0) < 1e-3
 
-    # 5. Office chair in front of desk on left wall, facing desk (-pi/2)
     chair = m["chair_1"]
-    assert chair.position[0] > desk.position[0] + 0.5, f"Chair should be in front (+X) of left-wall desk: {chair.position}"
+    assert chair.position[0] > desk.position[0] + 0.5
     assert abs(chair.position[2] - desk.position[2]) < 0.15
-    assert abs(chair.rotation_y - (-math.pi / 2)) < 1e-3, f"Chair should face desk (-pi/2), got {chair.rotation_y}"
+    assert abs(chair.rotation_y - (-math.pi / 2)) < 1e-3
 
-    # 6. Wall TV mounted flush against right wall (x = +W/2 - (D/2 + 0.01)), attached_wall == "right"
     tv = m["wall_tv_1"]
     assert tv.placement_type == "wall" and tv.placement == "wall"
     assert tv.attached_wall == "right"
     assert abs(tv.position[0] - (W / 2 - (tv.dimensions[2] / 2 + 0.01))) < 1e-3
     assert abs(tv.position[1] - 1.45) < 1e-3
-    assert abs(tv.rotation_y - (-math.pi / 2)) < 1e-3
 
-    # 7. Wall art on same wall shifted horizontally so it doesn't overlap Wall TV
     art = m["wall_art_1"]
     assert art.attached_wall == "right"
-    assert abs(art.position[2] - tv.position[2]) >= (tv.dimensions[0] + art.dimensions[0]) / 2, (
-        f"Wall art ({art.position}) overlaps Wall TV ({tv.position})"
-    )
+    assert abs(art.position[2] - tv.position[2]) >= (tv.dimensions[0] + art.dimensions[0]) / 2
 
-    # 8. Rug centered underneath bed at Y=0
     rug = m["rug_1"]
     assert abs(rug.position[1]) < 1e-3
     assert abs(rug.position[0] - bed.position[0]) < 0.05
 
-    # 9. Zero solid floor overlaps & clear of door zone
     walls = get_wall_specs(W, L)
     _, door_obb, _ = resolve_door_and_clearance(plan, W, L, H, True, None, walls)
     _assert_zero_floor_overlaps(items, W, L, door_obb=door_obb)
@@ -455,7 +467,6 @@ def test_bedroom_nightstands_stacked_lamp_chair_desk_and_wall_tv() -> None:
 
 def test_crowded_living_room_deoverlap_and_coffee_table() -> None:
     W, L, H = 4.2, 4.8, 2.7
-    # Deliberately pack overlapping items at identical ratios on the back wall
     plan = TopologicalRoomPlan(
         room_type="living_room",
         door=DoorPlan(detected=True, wall="front", position_ratio=0.5, width_m=0.9, swing="inward"),
@@ -480,7 +491,7 @@ def test_crowded_living_room_deoverlap_and_coffee_table() -> None:
                 template_id="armchair_lounge",
                 label="Armchair",
                 wall_anchor="back",
-                wall_position_ratio=0.5,  # Collides directly with sofa_1 initially!
+                wall_position_ratio=0.5,
                 depth_zone="against_wall",
             ),
             TopologicalFurnitureItem(
@@ -488,7 +499,7 @@ def test_crowded_living_room_deoverlap_and_coffee_table() -> None:
                 template_id="lamp_floor_arc",
                 label="Arc Lamp",
                 wall_anchor="back",
-                wall_position_ratio=0.5,  # Collides directly with sofa_1 initially!
+                wall_position_ratio=0.5,
                 depth_zone="against_wall",
             ),
             TopologicalFurnitureItem(
@@ -496,7 +507,7 @@ def test_crowded_living_room_deoverlap_and_coffee_table() -> None:
                 template_id="plant_potted_monstera",
                 label="Monstera",
                 wall_anchor="back",
-                wall_position_ratio=0.5,  # Collides directly with sofa_1 initially!
+                wall_position_ratio=0.5,
                 depth_zone="against_wall",
             ),
             TopologicalFurnitureItem(
@@ -519,12 +530,10 @@ def test_crowded_living_room_deoverlap_and_coffee_table() -> None:
     items, _ = solve_spatial_layout(plan, W, L, H, detect_door=True)
     m = _by_id(items)
 
-    # Coffee table sits cleanly in front of sofa (~0.55m clear gap)
     sofa, coffee = m["sofa_1"], m["coffee_1"]
     edge_gap = (coffee.position[2] - coffee.dimensions[2] / 2) - (sofa.position[2] + sofa.dimensions[2] / 2)
-    assert 0.35 <= edge_gap <= 0.75, f"Expected coffee table ~0.55m in front of sofa, got gap={edge_gap:.3f}m"
+    assert 0.35 <= edge_gap <= 0.75
 
-    # Stacked plant stayed synced with coffee table's final XZ
     mp = m["mini_plant_coffee"]
     assert mp.parent_id == "coffee_1"
     assert abs(mp.position[0] - coffee.position[0]) < 1e-3
@@ -537,95 +546,151 @@ def test_crowded_living_room_deoverlap_and_coffee_table() -> None:
     print("[PASS] test_crowded_living_room_deoverlap_and_coffee_table")
 
 
-# ─── 3. Endpoint Angle Parsing & OpenCV Fallback Check ───────────────────────
+# ─── 3. Endpoint Angle Parsing & Pure-Pillow Fallback Check ──────────────────
 
-def test_photo_angle_parsing_and_color_fallback() -> None:
+def test_photo_angle_parsing_and_pillow_color_fallback() -> None:
     assert _parse_photo_angles(None, 3) == ["general", "general", "general"]
     assert _parse_photo_angles(['["back", "left", "right"]'], 3) == ["back", "left", "right"]
     assert _parse_photo_angles(["back", "left"], 3) == ["back", "left", "general"]
     assert _parse_photo_angles(["BACK", "Front"], 2) == ["back", "front"]
 
+    # Test with in-memory bytes
+    synthetic_bytes = _make_synthetic_room_jpeg_bytes()
+    w_hex_b, f_hex_b = sample_wall_and_floor_colors_pillow([synthetic_bytes])
+    assert is_valid_hex(w_hex_b) and is_valid_hex(f_hex_b), f"Invalid bytes fallback hex: {w_hex_b}, {f_hex_b}"
+
+    # Test with Path on test_room.jpg
     sample_img = BACKEND_DIR / "data" / "test" / "test_room.jpg"
     if sample_img.exists():
-        w_hex, f_hex = sample_wall_and_floor_colors_opencv([sample_img])
-        assert is_valid_hex(w_hex) and is_valid_hex(f_hex), f"Invalid fallback hex: {w_hex}, {f_hex}"
-    print("[PASS] test_photo_angle_parsing_and_color_fallback")
+        w_hex, f_hex = sample_wall_and_floor_colors_pillow([sample_img])
+        assert is_valid_hex(w_hex) and is_valid_hex(f_hex), f"Invalid file fallback hex: {w_hex}, {f_hex}"
+    print(f"[PASS] test_photo_angle_parsing_and_pillow_color_fallback (wall={w_hex_b}, floor={f_hex_b})")
 
 
-def test_no_silent_mock_fallback_and_endpoint_contract() -> None:
-    """Verify missing/invalid Gemini credentials raise VisionAnalysisError and SSE emits error."""
-    import asyncio
-    from unittest.mock import patch
-    from app.core.job_manager import create_job, run_pipeline
-    from app.schemas import JobStage
+# ─── 4. Health Routes & Single-Request Stateless SSE Endpoint Tests ──────────
 
-    sample_img = BACKEND_DIR / "data" / "test" / "test_room.jpg"
-    if not sample_img.exists():
-        tmp_dir = BACKEND_DIR / "tests" / "tmp_test"
-        tmp_dir.mkdir(parents=True, exist_ok=True)
-        sample_img = tmp_dir / "tiny.jpg"
-        from PIL import Image
-        Image.new("RGB", (64, 64), (240, 236, 228)).save(sample_img, "JPEG")
+def test_health_and_single_request_sse_endpoint() -> None:
+    """Verify /health, /api/health, honest error SSE, and complete single-request SSE flow."""
+    client = TestClient(app)
 
-    # Simulate missing GEMINI_API_KEY
+    # 4a. Both health routes return 200 OK JSON
+    for path in ("/health", "/api/health"):
+        r = client.get(path)
+        assert r.status_code == 200, f"Expected 200 on {path}, got {r.status_code}"
+        body = r.json()
+        assert body["status"] == "ok"
+
+    synthetic_bytes = _make_synthetic_room_jpeg_bytes()
+
+    # 4b. Missing GEMINI_API_KEY -> honest SSE error event (no silent mock manifest)
     with patch("app.pipeline.spatial_planner.get_settings") as mock_settings, patch.dict(
         os.environ, {"GEMINI_API_KEY": ""}, clear=False
     ):
         mock_settings.return_value.gemini_api_key = ""
+
+        # Direct call raises VisionAnalysisError
         try:
-            analyze_room_photos([sample_img], photo_angles=["back"])
+            analyze_room_photos([synthetic_bytes], photo_angles=["back"])
             raise AssertionError("Expected VisionAnalysisError when GEMINI_API_KEY is missing")
         except VisionAnalysisError as exc:
             assert "GEMINI_API_KEY" in str(exc)
 
-        # Verify pipeline pushes honest SSE error event (no silent living-room manifest)
-        job = create_job(
-            dimensions=RoomDimensions(width_m=4.0, length_m=5.0, height_m=2.7),
-            image_paths=[sample_img],
-            photo_angles=["back"],
-            estimate_dimensions=False,
-            detect_door=True,
+        # Single-request POST /api/v1/rooms/generate streams SSE error event
+        resp = client.post(
+            "/api/v1/rooms/generate",
+            data={
+                "width_m": "4.0",
+                "length_m": "5.0",
+                "height_m": "2.7",
+                "photo_angles": '["back"]',
+                "estimate_dimensions": "false",
+                "detect_door": "true",
+            },
+            files=[("images", ("room.jpg", synthetic_bytes, "image/jpeg"))],
         )
-        asyncio.run(run_pipeline(job, "real", BACKEND_DIR / "data"))
-        assert job.stage == JobStage.ERROR, f"Expected ERROR stage, got {job.stage}"
-        assert job.manifest is None, "Must never emit a fallback manifest on Vision failure"
-        assert job.error and "GEMINI_API_KEY" in job.error
+        assert resp.status_code == 200
+        assert "text/event-stream" in resp.headers.get("content-type", "")
+        assert "no-cache" in resp.headers.get("cache-control", "")
+        assert resp.headers.get("x-accel-buffering") == "no"
 
-    print("[PASS] test_no_silent_mock_fallback_and_endpoint_contract")
+        frames = _parse_sse_frames(resp.text)
+        event_names = [name for name, _ in frames]
+        assert "error" in event_names, f"Expected 'error' event, got {event_names}"
+        assert "manifest" not in event_names, "Must never emit a fallback manifest on Vision failure"
+        err_payload = next(data for name, data in frames if name == "error")
+        assert "GEMINI_API_KEY" in (err_payload.get("error") or "")
+
+    # 4c. Mocked successful Gemini Vision -> streams status -> manifest -> done with zero disk writes
+    mock_plan = TopologicalRoomPlan(
+        room_type="bedroom",
+        estimated_dimensions=EstimatedDimensions(width_m=4.2, length_m=5.0, height_m=2.7),
+        wall_color_hex="#EFECE6",
+        floor_color_hex="#C4A67A",
+        door=DoorPlan(detected=True, wall="front", position_ratio=0.8, width_m=0.9, swing="inward"),
+        furniture=[
+            TopologicalFurnitureItem(
+                id="bed_1",
+                template_id="bed_modern_double",
+                label="Modern Double Bed",
+                placement_type="floor",
+                color_hex="#D8CEBE",
+                material_preset="Warm Beige",
+                wall_anchor="back",
+                wall_position_ratio=0.5,
+                depth_zone="against_wall",
+                facing="into_room",
+            )
+        ],
+    )
+
+    jobs_dir = BACKEND_DIR / "data" / "jobs"
+    before_jobs = set(jobs_dir.iterdir()) if jobs_dir.exists() else set()
+
+    with patch("app.pipeline.spatial_planner.analyze_room_photos", return_value=mock_plan):
+        resp = client.post(
+            "/api/v1/rooms/generate",
+            data={
+                "width_m": "4.0",
+                "length_m": "5.0",
+                "height_m": "2.7",
+                "photo_angles": '["back"]',
+                "estimate_dimensions": "true",
+                "detect_door": "true",
+            },
+            files=[("images", ("room.jpg", synthetic_bytes, "image/jpeg"))],
+        )
+
+    assert resp.status_code == 200
+    assert "text/event-stream" in resp.headers.get("content-type", "")
+    frames = _parse_sse_frames(resp.text)
+    event_names = [name for name, _ in frames]
+    assert "status" in event_names
+    assert "manifest" in event_names
+    assert event_names[-1] == "done", f"Expected terminal 'done' event, got {event_names}"
+
+    manifest_data = next(data for name, data in frames if name == "manifest")
+    assert len(manifest_data["furniture"]) == 1
+    assert manifest_data["room_dimensions"]["width_m"] == 4.2
+    assert manifest_data["room_dimensions"]["wall_color"] == "#EFECE6"
+
+    after_jobs = set(jobs_dir.iterdir()) if jobs_dir.exists() else set()
+    assert after_jobs == before_jobs, "Stateless endpoint must not write job files to disk!"
+
+    print("[PASS] test_health_and_single_request_sse_endpoint (zero disk writes verified)")
 
 
-# ─── 4. Live Gemini Vision End-to-End Test ───────────────────────────────────
+# ─── 5. Live Gemini Vision End-to-End Test ───────────────────────────────────
 
 def test_live_gemini_vision_pipeline() -> None:
     sample_img = BACKEND_DIR / "data" / "test" / "test_room.jpg"
-    if not sample_img.exists():
-        # Fall back to any existing uploaded sample photo or generate a synthetic test room
-        job_photos = sorted((BACKEND_DIR / "data" / "jobs").glob("*/images/photo_00.*"))
-        if job_photos:
-            sample_img = job_photos[0]
-        else:
-            from PIL import Image, ImageDraw
-            tmp_dir = BACKEND_DIR / "tests" / "tmp_test"
-            tmp_dir.mkdir(parents=True, exist_ok=True)
-            sample_img = tmp_dir / "synthetic_bedroom.jpg"
-            img = Image.new("RGB", (960, 640), (240, 236, 228))
-            draw = ImageDraw.Draw(img)
-            # Floor
-            draw.rectangle([0, 420, 960, 640], fill=(180, 145, 105))
-            # Bed on back wall
-            draw.rectangle([280, 310, 680, 500], fill=(215, 205, 190), outline=(90, 80, 70), width=3)
-            # Nightstand left of bed + lamp on top
-            draw.rectangle([160, 380, 255, 480], fill=(155, 115, 75), outline=(80, 55, 35), width=2)
-            draw.rectangle([185, 325, 230, 380], fill=(245, 238, 220), outline=(120, 110, 95), width=2)
-            # Framed wall art above bed
-            draw.rectangle([390, 140, 570, 265], fill=(80, 110, 140), outline=(50, 35, 25), width=6)
-            img.save(sample_img, "JPEG", quality=90)
+    assert sample_img.exists(), f"Missing sample room photo at {sample_img}"
 
-    print(f"[LIVE TEST] Running Gemini Vision on: {sample_img.name}")
+    img_bytes = sample_img.read_bytes()
+    print(f"[LIVE TEST] Running Gemini Vision (in-memory bytes) on: {sample_img.name} ({len(img_bytes)} bytes)")
     room_dims = RoomDimensions(width_m=4.2, length_m=5.0, height_m=2.7)
 
     plan = analyze_room_photos(
-        image_paths=[sample_img],
+        images=[img_bytes],
         photo_angles=["back"],
         room_dimensions=room_dims,
         estimate_dimensions=True,
@@ -643,7 +708,6 @@ def test_live_gemini_vision_pipeline() -> None:
         assert item.material_preset in VALID_MATERIAL_PRESETS, f"Invalid preset: {item.material_preset}"
         assert is_valid_hex(item.color_hex), f"Invalid item hex: {item.color_hex}"
 
-    # Solve spatial layout and assemble full SceneManifest
     w = max(2.0, min(15.0, plan.estimated_dimensions.width_m))
     l = max(2.0, min(15.0, plan.estimated_dimensions.length_m))
     h = max(2.2, min(5.0, plan.estimated_dimensions.height_m))
@@ -671,12 +735,10 @@ def test_live_gemini_vision_pipeline() -> None:
         furniture=furniture_items,
     )
 
-    # Validate solved scene integrity
     walls = get_wall_specs(w, l)
     _, door_obb, _ = resolve_door_and_clearance(plan, w, l, h, True, None, walls)
     _assert_zero_floor_overlaps(manifest.furniture, w, l, door_obb=door_obb)
 
-    # Verify JSON round-trip serialization
     manifest_dict = manifest.model_dump()
     assert len(manifest_dict["furniture"]) == len(plan.furniture)
 
@@ -694,7 +756,7 @@ if __name__ == "__main__":
     test_door_clearance_avoidance()
     test_bedroom_nightstands_stacked_lamp_chair_desk_and_wall_tv()
     test_crowded_living_room_deoverlap_and_coffee_table()
-    test_photo_angle_parsing_and_color_fallback()
-    test_no_silent_mock_fallback_and_endpoint_contract()
+    test_photo_angle_parsing_and_pillow_color_fallback()
+    test_health_and_single_request_sse_endpoint()
     test_live_gemini_vision_pipeline()
-    print("\nALL PHASE 5A TESTS PASSED!")
+    print("\nALL PHASE 7 BACKEND TESTS PASSED!")

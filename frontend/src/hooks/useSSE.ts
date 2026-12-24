@@ -1,6 +1,11 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRoomStore } from '../store/roomStore';
 import { getTemplateById } from '../catalog/furnitureCatalog';
+import {
+  streamGenerateRoom,
+  type GenerateRoomRequest,
+  type StreamGenerateResult,
+} from '../services/api';
 import type {
   BoxWallId,
   DetectionReviewItem,
@@ -11,7 +16,6 @@ import type {
   SceneManifest,
 } from '../types/room';
 
-const API_BASE = import.meta.env.VITE_API_URL ?? 'http://localhost:8000';
 const VALID_BOX_WALLS: readonly BoxWallId[] = ['front', 'back', 'left', 'right'];
 
 function isBoxWallId(value: unknown): value is BoxWallId {
@@ -19,31 +23,31 @@ function isBoxWallId(value: unknown): value is BoxWallId {
 }
 
 /**
- * Maps a raw snake_case SSE payload from FastAPI into the camelCase
+ * Maps a raw snake_case SSE status payload from FastAPI into the camelCase
  * JobStatus shape expected by the Zustand store.
  */
-function parseStatusEvent(raw: Record<string, unknown>): JobStatus {
+export function parseStatusEvent(raw: Record<string, unknown>, fallbackJobId = ''): JobStatus {
   return {
-    jobId:    (raw.job_id   as string) ?? '',
-    stage:    (raw.stage    as JobStatus['stage']),
-    progress: (raw.progress as number) ?? 0,
-    message:  (raw.message  as string) ?? '',
-    error:    (raw.error    as string | undefined),
+    jobId: (raw.job_id as string) || fallbackJobId,
+    stage: (raw.stage as JobStatus['stage']) ?? 'queued',
+    progress: typeof raw.progress === 'number' ? raw.progress : 0,
+    message: (raw.message as string) ?? '',
+    error: raw.error as string | undefined,
   };
 }
 
 /**
  * Maps a raw snake_case detection review payload into camelCase.
  */
-function parseDetectionReview(raw: Record<string, unknown>): DetectionReviewItem[] {
+export function parseDetectionReview(raw: Record<string, unknown>): DetectionReviewItem[] {
   const detectionsRaw = (raw.detections as Record<string, unknown>[]) ?? [];
   return detectionsRaw.map((d) => ({
-    itemId:             d.item_id as string,
-    label:              d.label as string,
-    confidence:         (d.confidence as number) ?? 0,
-    bboxNormalized:     (d.bbox_normalized as [number, number, number, number]) ?? [0, 0, 1, 1],
-    previewUrl:         d.preview_url as string,
-    dimensionsEstimated:(d.dimensions_estimated as [number, number, number]) ?? [1, 1, 1],
+    itemId: d.item_id as string,
+    label: d.label as string,
+    confidence: (d.confidence as number) ?? 0,
+    bboxNormalized: (d.bbox_normalized as [number, number, number, number]) ?? [0, 0, 1, 1],
+    previewUrl: d.preview_url as string,
+    dimensionsEstimated: (d.dimensions_estimated as [number, number, number]) ?? [1, 1, 1],
   }));
 }
 
@@ -116,7 +120,7 @@ function parsePlacementType(
  * Maps a raw snake_case manifest payload from FastAPI into the typed
  * camelCase SceneManifest including Phase 3 & 5A placement/stacking metadata.
  */
-function parseManifest(raw: Record<string, unknown>): SceneManifest {
+export function parseManifest(raw: Record<string, unknown>): SceneManifest {
   const dim = (raw.room_dimensions || {}) as Record<string, unknown>;
   const door = parseDoor(dim.door);
   const furnitureRaw = (raw.furniture as Record<string, unknown>[]) ?? [];
@@ -181,23 +185,23 @@ function parseManifest(raw: Record<string, unknown>): SceneManifest {
       undefined;
 
     return {
-      id:               String(f.id ?? ''),
-      label:            String(f.label ?? tpl?.name ?? 'Furniture'),
-      glbUrl:           String(f.glb_url ?? f.glbUrl ?? ''),
-      dimensions:       dims,
-      position:         pos,
-      rotationY:        typeof f.rotation_y === 'number' ? f.rotation_y : (typeof f.rotationY === 'number' ? f.rotationY : 0),
-      dominantColor:    (typeof f.dominant_color === 'string' ? f.dominant_color : undefined) ?? colorTint,
-      materialType:     (typeof f.material_type === 'string' ? f.material_type : undefined),
+      id: String(f.id ?? ''),
+      label: String(f.label ?? tpl?.name ?? 'Furniture'),
+      glbUrl: String(f.glb_url ?? f.glbUrl ?? ''),
+      dimensions: dims,
+      position: pos,
+      rotationY: typeof f.rotation_y === 'number' ? f.rotation_y : (typeof f.rotationY === 'number' ? f.rotationY : 0),
+      dominantColor: (typeof f.dominant_color === 'string' ? f.dominant_color : undefined) ?? colorTint,
+      materialType: typeof f.material_type === 'string' ? f.material_type : undefined,
       templateId,
       colorTint,
-      materialPreset:   (typeof f.material_preset === 'string' ? f.material_preset : (typeof f.materialPreset === 'string' ? f.materialPreset : undefined)),
-      meshSource:       ((f.mesh_source as string) === 'reconstruction' ? 'reconstruction' : 'template') as 'template' | 'reconstruction',
-      placement:        placementType === 'wall' ? 'wall' : 'floor',
+      materialPreset: typeof f.material_preset === 'string' ? f.material_preset : (typeof f.materialPreset === 'string' ? f.materialPreset : undefined),
+      meshSource: ((f.mesh_source as string) === 'reconstruction' ? 'reconstruction' : 'template') as 'template' | 'reconstruction',
+      placement: placementType === 'wall' ? 'wall' : 'floor',
       placementType,
-      isRug:            tpl?.isRug,
+      isRug: tpl?.isRug,
       supportsStacking: tpl?.supportsStacking,
-      parentId:         rawParentId,
+      parentId: rawParentId,
       attachedWall,
     };
   });
@@ -205,11 +209,11 @@ function parseManifest(raw: Record<string, unknown>): SceneManifest {
   return {
     jobId: (raw.job_id as string) || '',
     roomDimensions: {
-      widthM:  typeof dim.width_m === 'number' ? dim.width_m : (typeof dim.widthM === 'number' ? dim.widthM : 4),
+      widthM: typeof dim.width_m === 'number' ? dim.width_m : (typeof dim.widthM === 'number' ? dim.widthM : 4),
       lengthM: typeof dim.length_m === 'number' ? dim.length_m : (typeof dim.lengthM === 'number' ? dim.lengthM : 5),
       heightM: typeof dim.height_m === 'number' ? dim.height_m : (typeof dim.heightM === 'number' ? dim.heightM : 2.7),
-      shapeType: ((dim.shape_type as SceneManifest['roomDimensions']['shapeType']) || (dim.shapeType as SceneManifest['roomDimensions']['shapeType']) || 'rectangle'),
-      polygonVertices: ((dim.polygon_vertices as [number, number][] | undefined) || (dim.polygonVertices as [number, number][] | undefined)),
+      shapeType: (dim.shape_type as SceneManifest['roomDimensions']['shapeType']) || (dim.shapeType as SceneManifest['roomDimensions']['shapeType']) || 'rectangle',
+      polygonVertices: (dim.polygon_vertices as [number, number][] | undefined) || (dim.polygonVertices as [number, number][] | undefined),
       door,
       wallColor,
       floorColor,
@@ -219,133 +223,160 @@ function parseManifest(raw: Record<string, unknown>): SceneManifest {
   };
 }
 
-export function useSSE(jobId: string | null) {
+export interface UseRoomGenerationStreamReturn {
+  startGeneration: (req: Omit<GenerateRoomRequest, 'signal'>) => Promise<StreamGenerateResult>;
+  cancelGeneration: () => void;
+  isStreaming: boolean;
+}
+
+/**
+ * Hook that drives the single-request POST `/api/v1/rooms/generate` SSE stream,
+ * updating Zustand progress stages, atomically hydrating `loadGeneratedScene`,
+ * and cancelling cleanly via `AbortController` if the user cancels or closes.
+ */
+export function useRoomGenerationStream(): UseRoomGenerationStreamReturn {
   const setJobStatus = useRoomStore((s) => s.setJobStatus);
   const setDetections = useRoomStore((s) => s.setDetections);
+  const setActiveJobOptions = useRoomStore((s) => s.setActiveJobOptions);
   const loadGeneratedScene = useRoomStore((s) => s.loadGeneratedScene);
-  const esRef = useRef<EventSource | null>(null);
-  const finishedJobIdRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    // Empty string is falsy — only open a connection for a real active UUID
-    if (!jobId) return;
-    if (finishedJobIdRef.current === jobId) return;
+  const controllerRef = useRef<AbortController | null>(null);
+  const [isStreaming, setIsStreaming] = useState(false);
 
-    const currentStatus = useRoomStore.getState().jobStatus;
-    if (
-      currentStatus &&
-      currentStatus.jobId === jobId &&
-      (currentStatus.stage === 'ready' || currentStatus.stage === 'error')
-    ) {
-      finishedJobIdRef.current = jobId;
-      return;
+  const cancelGeneration = useCallback(() => {
+    const controller = controllerRef.current;
+    if (controller) {
+      controllerRef.current = null;
+      controller.abort();
     }
+    setIsStreaming(false);
 
-    const url = `${API_BASE}/api/v1/rooms/${jobId}/stream`;
-    let terminated = false;
+    const current = useRoomStore.getState().jobStatus;
+    if (current && !['idle', 'ready', 'error'].includes(current.stage)) {
+      setJobStatus(null);
+    }
+  }, [setJobStatus]);
 
-    const es = new EventSource(url);
-    esRef.current = es;
-
-    const closeStream = () => {
-      terminated = true;
-      finishedJobIdRef.current = jobId;
-      es.close();
-      if (esRef.current === es) {
-        esRef.current = null;
-      }
-    };
-
-    // ── Regular progress & terminal error events ─────────────────────────
-    es.onmessage = (e: MessageEvent) => {
-      if (terminated) return;
-      try {
-        const raw = JSON.parse(e.data) as Record<string, unknown>;
-        if ('connected' in raw) return;
-
-        const status = parseStatusEvent(raw);
-        setJobStatus(status);
-
-        if (status.stage === 'error') {
-          closeStream();
-        }
-      } catch (err) {
-        console.warn('[SSE] Failed to parse message:', e.data, err);
-      }
-    };
-
-    // ── Detection review event ───────────────────────────────────────────
-    es.addEventListener('detections_reviewed', (e: MessageEvent) => {
-      if (terminated) return;
-      try {
-        const raw = JSON.parse(e.data) as Record<string, unknown>;
-        const items = parseDetectionReview(raw);
-        setDetections(items);
-      } catch (err) {
-        console.error('[SSE] Failed to parse detections_reviewed:', err);
-      }
-    });
-
-    // ── Final manifest event (atomic scene hydration) ────────────────────
-    es.addEventListener('manifest', (e: MessageEvent) => {
-      if (terminated) return;
-      try {
-        const raw = JSON.parse(e.data) as Record<string, unknown>;
-        const manifest = parseManifest(raw);
-        const { activeJobOptions } = useRoomStore.getState();
-
-        // Atomic store hydration: pushes 1 Undo snapshot, resets to box mode,
-        // applies dimensions, wall/floor colors, door (if detectDoor), all
-        // Phase 3/5A furniture metadata, and runs reclampFurnitureToRoom.
-        loadGeneratedScene(manifest, {
-          detectDoor: activeJobOptions.detectDoor,
-        });
-
-        setJobStatus({
-          jobId,
-          stage: 'ready',
-          progress: 100,
-          message: `Room ready (${manifest.furniture.length} items placed)`,
-        });
-        closeStream();
-      } catch (err) {
-        const errMsg = err instanceof Error ? err.message : 'Failed to parse generated room manifest.';
-        console.error('[SSE] Failed to parse manifest:', err);
-        setJobStatus({
-          jobId,
-          stage: 'error',
-          progress: 0,
-          message: 'Manifest error',
-          error: errMsg,
-        });
-        closeStream();
-      }
-    });
-
-    // ── Stream error / unexpected disconnect ─────────────────────────────
-    es.onerror = () => {
-      if (terminated) return;
-      const latest = useRoomStore.getState().jobStatus;
-      if (latest && latest.jobId === jobId && (latest.stage === 'ready' || latest.stage === 'error')) {
-        closeStream();
-        return;
-      }
-      setJobStatus({
-        jobId,
-        stage: 'error',
-        progress: 0,
-        message: 'Stream disconnected',
-        error: 'Lost connection to the room generation stream. Confirm the backend server is running and retry.',
-      });
-      closeStream();
-    };
-
+  // Abort any in-flight generation stream when the caller unmounts
+  useEffect(() => {
     return () => {
-      terminated = true;
-      es.close();
-      if (esRef.current === es) {
-        esRef.current = null;
+      const controller = controllerRef.current;
+      if (controller) {
+        controllerRef.current = null;
+        controller.abort();
       }
     };
-  }, [jobId, setJobStatus, setDetections, loadGeneratedScene]);
+  }, []);
+
+  const startGeneration = useCallback(
+    async (req: Omit<GenerateRoomRequest, 'signal'>): Promise<StreamGenerateResult> => {
+      // Abort any previous in-flight run
+      if (controllerRef.current) {
+        controllerRef.current.abort();
+      }
+
+      const controller = new AbortController();
+      controllerRef.current = controller;
+      setIsStreaming(true);
+
+      const clientRunId = `run_${Date.now()}`;
+      setActiveJobOptions({
+        detectDoor: req.detectDoor,
+        estimateDimensions: req.estimateDimensions,
+      });
+
+      let hydratedManifestError: string | null = null;
+
+      try {
+        const result = await streamGenerateRoom(
+          { ...req, signal: controller.signal },
+          {
+            onPhaseChange: (phase) => {
+              if (controller.signal.aborted) return;
+              if (phase === 'compressing') {
+                setJobStatus({
+                  jobId: clientRunId,
+                  stage: 'queued',
+                  progress: 3,
+                  message: 'Compressing photos…',
+                });
+              } else {
+                setJobStatus({
+                  jobId: clientRunId,
+                  stage: 'queued',
+                  progress: 8,
+                  message: 'Uploading compressed photos…',
+                });
+              }
+            },
+            onStatus: (raw) => {
+              if (controller.signal.aborted) return;
+              setJobStatus(parseStatusEvent(raw, clientRunId));
+            },
+            onDetections: (raw) => {
+              if (controller.signal.aborted) return;
+              setDetections(parseDetectionReview(raw));
+            },
+            onManifest: (raw) => {
+              if (controller.signal.aborted) return;
+              try {
+                const manifest = parseManifest(raw);
+                loadGeneratedScene(manifest, {
+                  detectDoor: req.detectDoor,
+                });
+                setJobStatus({
+                  jobId: manifest.jobId || clientRunId,
+                  stage: 'ready',
+                  progress: 100,
+                  message: `Room ready (${manifest.furniture.length} items placed)`,
+                });
+              } catch (err) {
+                const errMsg =
+                  err instanceof Error
+                    ? err.message
+                    : 'Failed to parse generated room manifest.';
+                hydratedManifestError = errMsg;
+                setJobStatus({
+                  jobId: clientRunId,
+                  stage: 'error',
+                  progress: 0,
+                  message: 'Manifest error',
+                  error: errMsg,
+                });
+              }
+            },
+            onError: (message, raw) => {
+              if (controller.signal.aborted) return;
+              const errJobId =
+                raw && typeof raw.job_id === 'string' ? raw.job_id : clientRunId;
+              setJobStatus({
+                jobId: errJobId,
+                stage: 'error',
+                progress: 0,
+                message: 'Room analysis failed',
+                error: message,
+              });
+            },
+          },
+        );
+
+        if (hydratedManifestError) {
+          return { outcome: 'error', error: hydratedManifestError };
+        }
+        return result;
+      } finally {
+        if (controllerRef.current === controller) {
+          controllerRef.current = null;
+        }
+        setIsStreaming(false);
+      }
+    },
+    [setActiveJobOptions, setJobStatus, setDetections, loadGeneratedScene],
+  );
+
+  return {
+    startGeneration,
+    cancelGeneration,
+    isStreaming,
+  };
 }

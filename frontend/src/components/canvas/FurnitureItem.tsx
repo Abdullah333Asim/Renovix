@@ -29,19 +29,19 @@ import {
   type SolidObstacle,
 } from '../../utils/geometry';
 import { getWallCutawayState } from '../../utils/wallCutawayState';
+import { API_BASE_URL } from '../../services/api';
 
 interface FurnitureItemProps {
   item: FurnitureItemType;
 }
 
-const API_BASE = import.meta.env.VITE_API_URL ?? 'http://localhost:8000';
 const NOOP_RAYCAST: THREE.Object3D['raycast'] = () => {};
 const DEFAULT_MESH_RAYCAST = THREE.Mesh.prototype.raycast;
 
 function RawGLTFModel({ item }: { item: FurnitureItemType }) {
   const glbUrl = useMemo(() => {
     if (item.glbUrl.startsWith('/data')) {
-      return `${API_BASE}${item.glbUrl}`;
+      return `${API_BASE_URL}${item.glbUrl}`;
     }
     return item.glbUrl;
   }, [item.glbUrl]);

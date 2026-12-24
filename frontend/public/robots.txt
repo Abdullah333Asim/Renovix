@@ -2,4 +2,4 @@ User-agent: *
 Allow: /
 Disallow: /api/
 
-Sitemap: https://renovix.app/sitemap.xml
+Sitemap: https://renovix3d.vercel.app/sitemap.xml
