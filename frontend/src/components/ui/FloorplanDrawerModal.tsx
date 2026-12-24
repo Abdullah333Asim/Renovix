@@ -1,14 +1,15 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
-import { X, Undo2, Trash2, Check, DoorOpen } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { X, Undo2, Trash2, Check } from 'lucide-react';
 import { useRoomStore } from '../../store/roomStore';
 import { polygonArea } from '../../utils/geometry';
 
 // ─── Constants ───────────────────────────────────────────────────────────────
-const PX_PER_M = 80;            // pixels per metre at default zoom
-const GRID_M   = 0.25;          // grid snap resolution (metres)
-const CLOSE_THRESHOLD_M = 0.45; // metres to snap-close polygon
+const PX_PER_M = 80;
+const GRID_M = 0.25;
+const CLOSE_THRESHOLD_M = 0.45;
 
-// ─── Math helpers ─────────────────────────────────────────────────────────────
+// ─── Math helpers ────────────────────────────────────────────────────────────
 
 function snapToGrid(val: number, grid: number): number {
   return Math.round(val / grid) * grid;
@@ -37,29 +38,31 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
   const { dimensions, setCustomPolygon, setDoor } = useRoomStore();
 
   // Drawing state (metres, pre-normalisation)
-  const [vertices, setVertices]     = useState<[number, number][]>([]);
-  const [isClosed, setIsClosed]     = useState(false);
-  const [cursor, setCursor]         = useState<[number, number]>([0, 0]);
-  const [shiftHeld, setShiftHeld]   = useState(false);
+  const [vertices, setVertices] = useState<[number, number][]>([]);
+  const [isClosed, setIsClosed] = useState(false);
+  const [cursor, setCursor] = useState<[number, number] | null>(null);
+  const [isHoveringCanvas, setIsHoveringCanvas] = useState(false);
+  const [shiftHeld, setShiftHeld] = useState(false);
   const [wallHeight, setWallHeight] = useState(dimensions.heightM || 2.7);
 
   // Door configuration state
-  const [doorSegment, setDoorSegment]   = useState<number>(dimensions.door?.segmentIndex ?? 0);
+  const [doorSegment, setDoorSegment] = useState<number>(dimensions.door?.segmentIndex ?? 0);
   const [doorPosition, setDoorPosition] = useState<number>(dimensions.door?.position ?? 0);
-  const [doorSwing, setDoorSwing]       = useState<'inward' | 'outward'>(dimensions.door?.swing ?? 'inward');
+  const [doorSwing, setDoorSwing] = useState<'inward' | 'outward'>(dimensions.door?.swing ?? 'inward');
   const doorWidth = dimensions.door?.widthM ?? 0.9;
 
   // Pan state
-  const [pan, setPan]       = useState<[number, number]>([380, 290]);
-  const panRef              = useRef<[number, number]>(pan);
-  const draggingPan         = useRef(false);
-  const lastMouse           = useRef<[number, number]>([0, 0]);
+  const [pan, setPan] = useState<[number, number]>([380, 290]);
+  const panRef = useRef<[number, number]>(pan);
+  const draggingPan = useRef(false);
+  const lastMouse = useRef<[number, number]>([0, 0]);
+  const isHoveringRef = useRef(false);
 
   // RAF references for 60fps decoupled mouse movement
-  const cursorRaf     = useRef<number | null>(null);
-  const panRaf        = useRef<number | null>(null);
+  const cursorRaf = useRef<number | null>(null);
+  const panRaf = useRef<number | null>(null);
   const pendingCursor = useRef<[number, number] | null>(null);
-  const pendingPan    = useRef<[number, number] | null>(null);
+  const pendingPan = useRef<[number, number] | null>(null);
 
   const svgRef = useRef<SVGSVGElement>(null);
 
@@ -100,6 +103,14 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
     }
   }, []);
 
+  const undoPoint = useCallback(() => {
+    setIsClosed((closed) => {
+      if (closed) return false;
+      setVertices((prev) => prev.slice(0, -1));
+      return false;
+    });
+  }, []);
+
   // Keyboard listeners
   useEffect(() => {
     const dn = (e: KeyboardEvent) => {
@@ -119,20 +130,20 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
       window.removeEventListener('keydown', dn);
       window.removeEventListener('keyup', up);
     };
-  }, [onClose]);
+  }, [onClose, undoPoint]);
 
-  // Convert SVG pixel coords → metre coords
+  // Convert SVG pixel coords -> metre coords
   const pxToM = useCallback((px: number, py: number): [number, number] => {
     const [panX, panY] = panRef.current;
     return [(px - panX) / PX_PER_M, (py - panY) / PX_PER_M];
   }, []);
 
-  // Convert metre coords → SVG pixel coords
+  // Convert metre coords -> SVG pixel coords
   const mToPx = (mx: number, my: number): [number, number] => {
     return [mx * PX_PER_M + pan[0], my * PX_PER_M + pan[1]];
   };
 
-  const getSVGCoords = (e: React.MouseEvent<SVGSVGElement>): [number, number] => {
+  const getSVGCoords = (e: React.MouseEvent<SVGElement>): [number, number] => {
     const rect = svgRef.current!.getBoundingClientRect();
     return [e.clientX - rect.left, e.clientY - rect.top];
   };
@@ -142,9 +153,30 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
     mx = snapToGrid(mx, GRID_M);
     my = snapToGrid(my, GRID_M);
     if (shiftHeld && vertices.length > 0 && !isClosed) {
-      return snapAngle(vertices[vertices.length - 1], [mx, my]) as [number, number];
+      return snapAngle(vertices[vertices.length - 1], [mx, my]);
     }
     return [mx, my];
+  };
+
+  const handleMouseEnter = (e: React.MouseEvent<SVGSVGElement>) => {
+    isHoveringRef.current = true;
+    setIsHoveringCanvas(true);
+    if (!isClosed && !draggingPan.current) {
+      const [px, py] = getSVGCoords(e);
+      setCursor(getSnappedCursor(pxToM(px, py)));
+    }
+  };
+
+  const handleMouseLeave = () => {
+    isHoveringRef.current = false;
+    draggingPan.current = false;
+    pendingCursor.current = null;
+    if (cursorRaf.current) {
+      cancelAnimationFrame(cursorRaf.current);
+      cursorRaf.current = null;
+    }
+    setIsHoveringCanvas(false);
+    setCursor(null);
   };
 
   // 60FPS RAF-throttled mouse movement
@@ -167,6 +199,11 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
       return;
     }
 
+    if (!isHoveringRef.current) {
+      isHoveringRef.current = true;
+      setIsHoveringCanvas(true);
+    }
+
     if (!isClosed) {
       const [px, py] = getSVGCoords(e);
       const rawM = pxToM(px, py);
@@ -174,7 +211,7 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
 
       if (!cursorRaf.current) {
         cursorRaf.current = requestAnimationFrame(() => {
-          if (pendingCursor.current) {
+          if (isHoveringRef.current && pendingCursor.current) {
             setCursor(pendingCursor.current);
           }
           cursorRaf.current = null;
@@ -199,25 +236,17 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
   };
 
   // Click to place vertex
-  const handleCanvasClick = () => {
-    if (isClosed) return;
-    const pt = cursor;
+  const handleCanvasClick = (e: React.MouseEvent<SVGSVGElement>) => {
+    if (isClosed || e.altKey || e.button !== 0) return;
+    const [px, py] = getSVGCoords(e);
+    const pt = getSnappedCursor(pxToM(px, py));
+    setCursor(pt);
 
-    // Snap-close if clicked near start vertex
     if (vertices.length >= 3 && dist2(pt, vertices[0]) < CLOSE_THRESHOLD_M) {
       setIsClosed(true);
       return;
     }
     setVertices((prev) => [...prev, pt]);
-  };
-
-  // Undo point
-  const undoPoint = () => {
-    if (isClosed) {
-      setIsClosed(false);
-      return;
-    }
-    setVertices((prev) => prev.slice(0, -1));
   };
 
   // Clear canvas
@@ -226,11 +255,11 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
     setIsClosed(false);
   };
 
-  // Wall Segment click to place Door
-  const handleSegmentClick = (e: React.MouseEvent, segIdx: number) => {
+  // Wall segment click to place Door
+  const handleSegmentClick = (e: React.MouseEvent<SVGLineElement>, segIdx: number) => {
     e.stopPropagation();
     setDoorSegment(segIdx);
-    const [px, py] = getSVGCoords(e as any);
+    const [px, py] = getSVGCoords(e);
     const clickM = pxToM(px, py);
     const p1 = vertices[segIdx];
     const p2 = vertices[(segIdx + 1) % vertices.length];
@@ -250,8 +279,7 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
   const handleGenerateRoom = () => {
     if (vertices.length < 3) return;
 
-    let pts = vertices;
-    // Centering & Normalization: calculate centroid [cx, cz]
+    const pts = vertices;
     const cx = pts.reduce((sum, v) => sum + v[0], 0) / pts.length;
     const cz = pts.reduce((sum, v) => sum + v[1], 0) / pts.length;
     const normalised: [number, number][] = pts.map(([x, z]) => [
@@ -278,11 +306,12 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
 
   const area = isClosed && vertices.length >= 3 ? polygonArea(vertices) : 0;
   const pxVerts = vertices.map(([mx, my]) => mToPx(mx, my));
-  const cursorPx = mToPx(cursor[0], cursor[1]);
+  const cursorPx = cursor ? mToPx(cursor[0], cursor[1]) : null;
+  const showReticle = !isClosed && isHoveringCanvas && cursorPx !== null;
 
   const polyPoints = pxVerts.map(([x, y]) => `${x},${y}`).join(' ');
   const previewLine =
-    vertices.length > 0 && !isClosed
+    vertices.length > 0 && showReticle && cursorPx
       ? `M${pxVerts[pxVerts.length - 1][0]},${pxVerts[pxVerts.length - 1][1]} L${cursorPx[0]},${cursorPx[1]}`
       : '';
 
@@ -294,14 +323,14 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
   const gridPx = GRID_M * PX_PER_M;
   const majorGridPx = 1.0 * PX_PER_M;
 
-  // Max safe door offset along active wall segment
-  const activeSegLen = isClosed && vertices.length >= 3
-    ? (() => {
-        const p1 = vertices[doorSegment % vertices.length];
-        const p2 = vertices[(doorSegment + 1) % vertices.length];
-        return Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
-      })()
-    : 3;
+  const activeSegLen =
+    isClosed && vertices.length >= 3
+      ? (() => {
+          const p1 = vertices[doorSegment % vertices.length];
+          const p2 = vertices[(doorSegment + 1) % vertices.length];
+          return Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+        })()
+      : 3;
   const maxSegOffset = Math.max(0, Number(((activeSegLen / 2) - (doorWidth / 2) - 0.08).toFixed(2)));
 
   // Render Architectural CAD Door Symbol along the selected segment
@@ -318,11 +347,14 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
 
     const ux = dx / segLen;
     const uy = dy / segLen;
-    const nx = -uy; // Inward normal
+    const nx = -uy;
     const ny = ux;
 
     const clampedOffset = Math.max(-maxSegOffset, Math.min(maxSegOffset, doorPosition));
-    const midM: [number, number] = [(p1[0] + p2[0]) / 2 + ux * clampedOffset, (p1[1] + p2[1]) / 2 + uy * clampedOffset];
+    const midM: [number, number] = [
+      (p1[0] + p2[0]) / 2 + ux * clampedOffset,
+      (p1[1] + p2[1]) / 2 + uy * clampedOffset,
+    ];
 
     const safeW = Math.min(doorWidth, segLen * 0.85);
     const hxM = midM[0] - ux * (safeW / 2);
@@ -337,50 +369,60 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
     const sxPx = mToPx(sxM, syM);
     const tipPx = mToPx(tipM[0], tipM[1]);
     const radiusPx = safeW * PX_PER_M;
-
-    // Sweep flag: 0 or 1 depending on swing direction
     const sweep = doorSwing === 'outward' ? 0 : 1;
 
     return (
       <g className="cad-door-group" pointerEvents="none">
-        {/* Door Opening Cutout Highlight */}
         <line
           x1={hxPx[0]}
           y1={hxPx[1]}
           x2={sxPx[0]}
           y2={sxPx[1]}
-          stroke="#f59e0b"
+          stroke="#e5a13d"
           strokeWidth="4"
           strokeLinecap="round"
         />
 
-        {/* Door Open Leaf */}
         <line
           x1={hxPx[0]}
           y1={hxPx[1]}
           x2={tipPx[0]}
           y2={tipPx[1]}
-          stroke="#f59e0b"
+          stroke="#e5a13d"
           strokeWidth="2.5"
           strokeLinecap="round"
         />
 
-        {/* Dotted Architectural Swing Arc */}
         <path
           d={`M ${sxPx[0]} ${sxPx[1]} A ${radiusPx} ${radiusPx} 0 0 ${sweep} ${tipPx[0]} ${tipPx[1]}`}
-          fill="rgba(245, 158, 11, 0.08)"
-          stroke="#f59e0b"
+          fill="rgba(229, 161, 61, 0.08)"
+          stroke="#e5a13d"
           strokeWidth="1.2"
           strokeDasharray="3 3"
         />
 
-        {/* Door Hinge Pin */}
-        <circle cx={hxPx[0]} cy={hxPx[1]} r={3.5} fill="#f59e0b" />
+        <circle cx={hxPx[0]} cy={hxPx[1]} r={3.5} fill="#e5a13d" />
 
-        {/* Door Label Tag */}
         <g transform={`translate(${mToPx(midM[0], midM[1])[0]}, ${mToPx(midM[0], midM[1])[1] - 12})`}>
-          <rect x="-18" y="-7" width="36" height="14" rx="2" fill="rgba(24, 24, 27, 0.9)" stroke="#f59e0b" strokeWidth="0.8" />
-          <text x="0" y="3.5" textAnchor="middle" fontSize="8" fontWeight="600" fill="#f59e0b" fontFamily="JetBrains Mono, monospace">
+          <rect
+            x="-18"
+            y="-7"
+            width="36"
+            height="14"
+            rx="2"
+            fill="rgba(20, 18, 16, 0.92)"
+            stroke="#e5a13d"
+            strokeWidth="0.8"
+          />
+          <text
+            x="0"
+            y="3.5"
+            textAnchor="middle"
+            fontSize="8"
+            fontWeight="600"
+            fill="#e5a13d"
+            fontFamily="JetBrains Mono, monospace"
+          >
             DOOR
           </text>
         </g>
@@ -388,17 +430,22 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
     );
   };
 
-  return (
+  const modalContent = (
     <div
       className="fp-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="fp-modal-heading"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div className="fp-modal-container">
-        {/* ── Minimalist Header ── */}
+        {/* Header */}
         <div className="fp-modal-header-bar">
-          <h2 className="fp-modal-heading">2D Floorplan & Door Placement Editor</h2>
+          <h2 id="fp-modal-heading" className="fp-modal-heading">
+            2D Floorplan Editor
+          </h2>
 
           <div className="flex items-center gap-3">
             <div className="fp-height-input-container">
@@ -406,6 +453,7 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
               <div className="fp-height-field-wrap">
                 <input
                   type="number"
+                  aria-label="Wall height in meters"
                   min={1.5}
                   max={10}
                   step={0.1}
@@ -416,46 +464,52 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
                 <span className="fp-height-unit-tag">m</span>
               </div>
             </div>
-            <button className="fp-close-button" onClick={onClose} title="Close (Esc)">
-              <X size={16} />
+            <button
+              type="button"
+              className="fp-close-button"
+              onClick={onClose}
+              aria-label="Close floorplan editor"
+              title="Close (Esc)"
+            >
+              <X size={16} aria-hidden="true" />
             </button>
           </div>
         </div>
 
-        {/* ── Minimalist Action Bar (Undo, Clear, Door Controls, Apply) ── */}
+        {/* Action Bar */}
         <div className="fp-top-toolbar">
           <button
+            type="button"
             className="fp-action-btn"
             onClick={undoPoint}
             title="Undo last point (Ctrl+Z)"
             disabled={vertices.length === 0}
           >
-            <Undo2 size={13} />
+            <Undo2 size={13} aria-hidden="true" />
             <span>Undo</span>
           </button>
           <button
+            type="button"
             className="fp-action-btn"
             onClick={clearCanvas}
             title="Clear all points"
             disabled={vertices.length === 0}
           >
-            <Trash2 size={13} />
+            <Trash2 size={13} aria-hidden="true" />
             <span>Clear</span>
           </button>
 
-          {/* Interactive Door placement bar when polygon is closed */}
           {isClosed && vertices.length >= 3 && (
-            <div className="flex items-center gap-3 px-3 py-1 bg-zinc-900/80 rounded border border-zinc-800 ml-2">
-              <div className="flex items-center gap-1.5 text-xs text-amber-400 font-medium">
-                <DoorOpen size={14} />
-                <span>Door on Wall {doorSegment + 1}</span>
-              </div>
+            <div className="flex items-center gap-3 px-3 py-1 bg-[#191715] rounded border border-[#2c2824] ml-2">
+              <span className="text-[11px] uppercase tracking-wider text-amber-400 font-medium">
+                Door · Wall {doorSegment + 1}
+              </span>
 
-              {/* Offset slider */}
               <div className="flex items-center gap-2">
-                <span className="text-[10px] text-zinc-400">Position:</span>
+                <span className="text-[10.5px] text-stone-400">Offset</span>
                 <input
                   type="range"
+                  aria-label="Door offset along wall"
                   min={-maxSegOffset}
                   max={maxSegOffset}
                   step={0.05}
@@ -463,23 +517,22 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
                   onChange={(e) => setDoorPosition(parseFloat(e.target.value))}
                   className="w-24 accent-amber-500 h-1 cursor-pointer"
                 />
-                <span className="text-[10px] font-mono text-zinc-300 w-10">
-                  {doorPosition > 0 ? `+${doorPosition}m` : `${doorPosition}m`}
+                <span className="text-[10.5px] font-mono text-stone-300 w-12 text-right">
+                  {doorPosition > 0 ? `+${doorPosition.toFixed(2)}m` : `${doorPosition.toFixed(2)}m`}
                 </span>
               </div>
 
-              {/* Swing Toggle */}
-              <div className="flex items-center bg-zinc-800 rounded p-0.5 text-[10px]">
+              <div className="flex items-center bg-[#24211e] rounded p-0.5 text-[10.5px]">
                 <button
                   type="button"
-                  className={`px-2 py-0.5 rounded transition ${doorSwing === 'inward' ? 'bg-amber-500 text-zinc-950 font-semibold' : 'text-zinc-400'}`}
+                  className={`px-2 py-0.5 rounded transition ${doorSwing === 'inward' ? 'bg-amber-500 text-stone-950 font-semibold' : 'text-stone-400'}`}
                   onClick={() => setDoorSwing('inward')}
                 >
                   Inward
                 </button>
                 <button
                   type="button"
-                  className={`px-2 py-0.5 rounded transition ${doorSwing === 'outward' ? 'bg-amber-500 text-zinc-950 font-semibold' : 'text-zinc-400'}`}
+                  className={`px-2 py-0.5 rounded transition ${doorSwing === 'outward' ? 'bg-amber-500 text-stone-950 font-semibold' : 'text-stone-400'}`}
                   onClick={() => setDoorSwing('outward')}
                 >
                   Outward
@@ -491,20 +544,23 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
           <div className="flex-1" />
 
           <button
+            type="button"
             className={`fp-generate-btn ${isClosed || vertices.length >= 3 ? 'active' : ''}`}
             onClick={handleGenerateRoom}
             disabled={vertices.length < 3}
           >
-            <Check size={14} />
+            <Check size={14} aria-hidden="true" />
             <span>Apply Layout</span>
           </button>
         </div>
 
-        {/* ── 100% Viewport CAD Drawing Canvas ── */}
+        {/* CAD Drawing Canvas */}
         <div className="fp-canvas-viewport">
           <svg
             ref={svgRef}
             className="fp-blueprint-svg"
+            onMouseEnter={handleMouseEnter}
+            onMouseLeave={handleMouseLeave}
             onMouseMove={handleMouseMove}
             onMouseDown={handleMouseDown}
             onMouseUp={handleMouseUp}
@@ -513,7 +569,6 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
             style={{ cursor: isClosed ? 'default' : 'crosshair' }}
           >
             <defs>
-              {/* Minor grid lines (0.25m) */}
               <pattern
                 id="cad-minor-grid"
                 width={gridPx}
@@ -524,12 +579,11 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
                 <path
                   d={`M ${gridPx} 0 L 0 0 0 ${gridPx}`}
                   fill="none"
-                  stroke="rgba(255, 255, 255, 0.04)"
+                  stroke="rgba(255, 250, 244, 0.04)"
                   strokeWidth="0.5"
                 />
               </pattern>
 
-              {/* Major grid lines (1.0m) */}
               <pattern
                 id="cad-major-grid"
                 width={majorGridPx}
@@ -540,93 +594,84 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
                 <path
                   d={`M ${majorGridPx} 0 L 0 0 0 ${majorGridPx}`}
                   fill="none"
-                  stroke="rgba(255, 255, 255, 0.1)"
+                  stroke="rgba(255, 250, 244, 0.1)"
                   strokeWidth="0.8"
                 />
               </pattern>
             </defs>
 
-            {/* Grid background */}
             <rect width="100%" height="100%" fill="url(#cad-minor-grid)" />
             <rect width="100%" height="100%" fill="url(#cad-major-grid)" />
 
-            {/* Closed Polygon Neutral Tint Fill */}
             {isClosed && pxVerts.length >= 3 && (
               <polygon
                 points={polyPoints}
-                fill="rgba(255, 255, 255, 0.06)"
-                stroke="#e4e4e7"
+                fill="rgba(255, 250, 244, 0.05)"
+                stroke="#e7e5e4"
                 strokeWidth="2"
                 strokeLinejoin="round"
               />
             )}
 
-            {/* Clickable Wall Segments for Door Placement */}
-            {isClosed && pxVerts.map((v, i) => {
-              const next = pxVerts[(i + 1) % pxVerts.length];
-              const isSelectedDoorWall = (doorSegment % pxVerts.length) === i;
-              return (
-                <g key={`wall-click-${i}`}>
-                  {/* Broad transparent hit area for easy clicking */}
-                  <line
-                    x1={v[0]}
-                    y1={v[1]}
-                    x2={next[0]}
-                    y2={next[1]}
-                    stroke={isSelectedDoorWall ? 'rgba(245, 158, 11, 0.4)' : 'transparent'}
-                    strokeWidth="16"
-                    strokeLinecap="round"
-                    cursor="pointer"
-                    onClick={(e) => handleSegmentClick(e, i)}
-                  />
-                  {/* Wall stroke indicator */}
-                  <line
-                    x1={v[0]}
-                    y1={v[1]}
-                    x2={next[0]}
-                    y2={next[1]}
-                    stroke={isSelectedDoorWall ? '#f59e0b' : '#e4e4e7'}
-                    strokeWidth={isSelectedDoorWall ? '3' : '2'}
-                    strokeLinecap="round"
-                    cursor="pointer"
-                    onClick={(e) => handleSegmentClick(e, i)}
-                  />
-                </g>
-              );
-            })}
+            {isClosed &&
+              pxVerts.map((v, i) => {
+                const next = pxVerts[(i + 1) % pxVerts.length];
+                const isSelectedDoorWall = doorSegment % pxVerts.length === i;
+                return (
+                  <g key={`wall-click-${i}`}>
+                    <line
+                      x1={v[0]}
+                      y1={v[1]}
+                      x2={next[0]}
+                      y2={next[1]}
+                      stroke={isSelectedDoorWall ? 'rgba(229, 161, 61, 0.35)' : 'transparent'}
+                      strokeWidth="16"
+                      strokeLinecap="round"
+                      cursor="pointer"
+                      onClick={(e) => handleSegmentClick(e, i)}
+                    />
+                    <line
+                      x1={v[0]}
+                      y1={v[1]}
+                      x2={next[0]}
+                      y2={next[1]}
+                      stroke={isSelectedDoorWall ? '#e5a13d' : '#e7e5e4'}
+                      strokeWidth={isSelectedDoorWall ? '3' : '2'}
+                      strokeLinecap="round"
+                      cursor="pointer"
+                      onClick={(e) => handleSegmentClick(e, i)}
+                    />
+                  </g>
+                );
+              })}
 
-            {/* In-progress Polyline */}
             {!isClosed && pxVerts.length > 1 && (
               <polyline
                 points={polyPoints}
                 fill="none"
-                stroke="#e4e4e7"
+                stroke="#e7e5e4"
                 strokeWidth="2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
               />
             )}
 
-            {/* Closing segment loop preview */}
             {closingHint && !isClosed && (
-              <path d={closingHint} fill="none" stroke="#e4e4e7" strokeWidth="2" />
+              <path d={closingHint} fill="none" stroke="#e7e5e4" strokeWidth="2" />
             )}
 
-            {/* Live Drag Preview Line to Cursor */}
             {previewLine && (
               <path
                 d={previewLine}
                 fill="none"
-                stroke="#a1a1aa"
+                stroke="#a8a29e"
                 strokeWidth="1.5"
                 strokeDasharray="4 3"
               />
             )}
 
-            {/* CAD Door Symbol */}
             {renderCADDoorSymbol()}
 
-            {/* Dimension Text Badges along Segments */}
             {pxVerts.map((v, i) => {
               const next = pxVerts[i + 1] ?? (isClosed ? pxVerts[0] : null);
               if (!next) return null;
@@ -645,8 +690,8 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
                     width={44}
                     height={18}
                     rx={3}
-                    fill="rgba(24, 24, 27, 0.9)"
-                    stroke="rgba(255, 255, 255, 0.15)"
+                    fill="rgba(20, 18, 16, 0.9)"
+                    stroke="rgba(255, 250, 244, 0.14)"
                     strokeWidth="0.8"
                   />
                   <text
@@ -655,7 +700,7 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
                     textAnchor="middle"
                     fontSize="10"
                     fontWeight="500"
-                    fill="#e4e4e7"
+                    fill="#e7e5e4"
                     fontFamily="JetBrains Mono, monospace"
                   >
                     {lenM.toFixed(2)}m
@@ -664,15 +709,14 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
               );
             })}
 
-            {/* Vertex Nodes */}
             {pxVerts.map(([vx, vy], i) => (
               <g key={`vert-${i}`}>
                 <circle
                   cx={vx}
                   cy={vy}
                   r={i === 0 ? 5.5 : 4}
-                  fill={i === 0 ? '#ffffff' : '#a1a1aa'}
-                  stroke="#18181b"
+                  fill={i === 0 ? '#ffffff' : '#a8a29e'}
+                  stroke="#141210"
                   strokeWidth="1.5"
                 />
                 {i === 0 && !isClosed && (
@@ -680,34 +724,34 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
                     cx={vx}
                     cy={vy}
                     r={CLOSE_THRESHOLD_M * PX_PER_M}
-                    fill="rgba(255, 255, 255, 0.04)"
-                    stroke="rgba(255, 255, 255, 0.2)"
+                    fill="rgba(255, 250, 244, 0.04)"
+                    stroke="rgba(255, 250, 244, 0.2)"
                     strokeDasharray="3 3"
                   />
                 )}
               </g>
             ))}
 
-            {/* Cursor Dot */}
-            {!isClosed && (
+            {/* Cursor snap reticle — rendered ONLY while actively hovering inside the drawing canvas */}
+            {showReticle && cursorPx && (
               <circle
                 cx={cursorPx[0]}
                 cy={cursorPx[1]}
                 r={3.5}
                 fill="none"
-                stroke="#e4e4e7"
+                stroke="#e7e5e4"
                 strokeWidth="1.5"
+                pointerEvents="none"
               />
             )}
           </svg>
 
-          {/* Minimal HUD Hint */}
           <div className="fp-hud-hint">
             {isClosed ? (
-              <span>Click on any wall segment to place entrance door · Drag slider to adjust position</span>
+              <span>Click any wall segment to place door · Drag offset slider to position</span>
             ) : (
               <>
-                <span>Click to add wall corner</span>
+                <span>Click to add corner</span>
                 <span>·</span>
                 <span>Shift to snap angle</span>
                 <span>·</span>
@@ -717,7 +761,7 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
           </div>
         </div>
 
-        {/* ── Clean Status Bar ── */}
+        {/* Status Bar */}
         <div className="fp-bottom-status-bar">
           <div className="flex items-center gap-4">
             <div className="fp-status-metric">
@@ -734,13 +778,13 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
 
           <div className="fp-status-message">
             {isClosed ? (
-              <span className="text-zinc-300 font-medium">
-                Outline closed · Door placed on Wall {doorSegment + 1} ({doorSwing} swing)
+              <span className="text-stone-300 font-medium">
+                Outline closed · Door on Wall {doorSegment + 1} ({doorSwing} swing)
               </span>
             ) : vertices.length === 0 ? (
-              <span className="text-zinc-500">Click anywhere to start drawing room outline</span>
+              <span className="text-stone-500">Click inside the grid to start drawing room outline</span>
             ) : (
-              <span className="text-zinc-400">
+              <span className="text-stone-400">
                 Click to place point {vertices.length + 1} · Click first point to close
               </span>
             )}
@@ -749,4 +793,6 @@ export function FloorplanDrawerModal({ onClose }: FloorplanDrawerModalProps) {
       </div>
     </div>
   );
+
+  return createPortal(modalContent, document.body);
 }

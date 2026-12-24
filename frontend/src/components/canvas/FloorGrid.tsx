@@ -8,8 +8,8 @@ export function FloorGrid({ widthM, lengthM }: FloorGridProps) {
     <Grid
       position={[0, 0.001, 0]}
       args={[widthM, lengthM]}
-      cellSize={0.1} cellThickness={0.4} cellColor="#9ca3af"
-      sectionSize={1} sectionThickness={0.8} sectionColor="#6366f1"
+      cellSize={0.1} cellThickness={0.4} cellColor="#57534e"
+      sectionSize={1} sectionThickness={0.8} sectionColor="#78716c"
       fadeDistance={maxDim * 2} fadeStrength={1.2}
       followCamera={false} infiniteGrid={false}
     />

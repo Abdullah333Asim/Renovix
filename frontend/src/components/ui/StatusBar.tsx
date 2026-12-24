@@ -1,71 +1,71 @@
-import { Loader2, CheckCircle2, AlertCircle, Clock, ScanSearch, Paintbrush, Box, Cpu, Check } from 'lucide-react';
+import { Loader2 } from 'lucide-react';
 import { useRoomStore } from '../../store/roomStore';
 import type { JobStage } from '../../types/room';
 
-const STAGE_COLORS: Record<JobStage, string> = {
-  idle:          'var(--text-muted)',
-  queued:        'hsl(42, 80%, 60%)',
-  segmenting:    'hsl(200, 70%, 60%)',
-  inpainting:    'hsl(260, 60%, 68%)',
-  generating_3d: 'var(--accent)',
-  optimizing:    'hsl(180, 55%, 55%)',
-  ready:         'hsl(145, 55%, 55%)',
-  error:         'hsl(0, 65%, 62%)',
+const STAGE_LABELS: Record<JobStage, string> = {
+  idle:          'Idle',
+  queued:        'Queued',
+  segmenting:    'Measuring geometry…',
+  inpainting:    'Sampling surfaces…',
+  generating_3d: 'Building 3D geometry…',
+  optimizing:    'Placing layout…',
+  ready:         'Ready',
+  error:         'Error',
 };
 
-const STAGES: Record<JobStage, { icon: React.ReactNode; label: string }> = {
-  idle:          { icon: <Clock size={13} />,         label: 'Awaiting upload' },
-  queued:        { icon: <Clock size={13} />,         label: 'Queued' },
-  segmenting:    { icon: <ScanSearch size={13} />,    label: 'Analyzing geometry…' },
-  inpainting:    { icon: <Paintbrush size={13} />,    label: 'Processing surfaces…' },
-  generating_3d: { icon: <Box size={13} />,           label: 'Generating 3D model…' },
-  optimizing:    { icon: <Cpu size={13} />,           label: 'Optimising layout…' },
-  ready:         { icon: <CheckCircle2 size={13} />,  label: 'Ready' },
-  error:         { icon: <AlertCircle size={13} />,   label: 'Error' },
-};
-
-const STAGE_ORDER: JobStage[] = ['queued', 'segmenting', 'inpainting', 'generating_3d', 'optimizing', 'ready'];
+const STAGE_ORDER: JobStage[] = [
+  'queued',
+  'segmenting',
+  'inpainting',
+  'generating_3d',
+  'optimizing',
+  'ready',
+];
 
 export function StatusBar() {
   const jobStatus = useRoomStore((s) => s.jobStatus);
   const detections = useRoomStore((s) => s.detections);
+
   if (!jobStatus || jobStatus.stage === 'idle') return null;
 
-  const cfg    = STAGES[jobStatus.stage];
-  const color  = STAGE_COLORS[jobStatus.stage];
   const isLoading = !['ready', 'error', 'idle'].includes(jobStatus.stage);
-  const isError   = jobStatus.stage === 'error';
+  const isError = jobStatus.stage === 'error';
   const currentIdx = STAGE_ORDER.indexOf(jobStatus.stage);
 
   return (
     <div className="status-bar" id="status-bar">
-      {/* Stage label + progress % */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '10px' }}>
-        <span style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', fontWeight: 500, color }}>
-          {isLoading ? <Loader2 size={13} className="animate-spin" /> : cfg.icon}
-          {cfg.label}
+      <div className="flex items-center justify-between gap-2 mb-2">
+        <span
+          className={`flex items-center gap-1.5 text-xs font-medium ${
+            isError
+              ? 'text-red-400'
+              : jobStatus.stage === 'ready'
+                ? 'text-emerald-400'
+                : 'text-stone-200'
+          }`}
+        >
+          {isLoading && <Loader2 size={12} className="animate-spin text-amber-400" aria-hidden="true" />}
+          <span>{STAGE_LABELS[jobStatus.stage]}</span>
         </span>
-        <span style={{ marginLeft: 'auto', fontSize: '11px', color: 'var(--text-muted)', fontFamily: 'JetBrains Mono, monospace' }}>
+        <span className="text-[11px] font-mono text-stone-500">
           {jobStatus.progress}%
         </span>
       </div>
 
-      {/* Progress bar */}
       <div className="progress-track">
         <div
           className="progress-fill"
           style={{
             width: `${jobStatus.progress}%`,
-            background: isError ? 'hsl(0, 65%, 50%)' : 'var(--accent)',
+            background: isError ? '#ef4444' : 'var(--accent)',
           }}
         />
       </div>
 
-      {/* Stage breadcrumb dots */}
       {!isError && (
-        <div className="stage-crumbs">
+        <div className="stage-crumbs" aria-hidden="true">
           {STAGE_ORDER.map((stage, i) => {
-            const done   = i < currentIdx;
+            const done = i < currentIdx;
             const active = i === currentIdx;
             return (
               <div key={stage} className="crumb-item">
@@ -89,42 +89,35 @@ export function StatusBar() {
       )}
 
       {isError && jobStatus.error && (
-        <p style={{ fontSize: '11px', color: 'hsl(0,65%,62%)', marginTop: '6px' }}>{jobStatus.error}</p>
+        <p className="text-[11px] text-red-400 mt-1.5">{jobStatus.error}</p>
       )}
       {jobStatus.message && !isError && (
-        <p style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>{jobStatus.message}</p>
+        <p className="text-[11px] text-stone-500 mt-1.5">{jobStatus.message}</p>
       )}
 
-      {/* Detection badges */}
       {detections && detections.length > 0 && (
-        <div style={{ marginTop: '12px', paddingTop: '10px', borderTop: '1px solid var(--border)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-            <span style={{ fontSize: '11px', fontWeight: 500, color: 'var(--text-muted)', letterSpacing: '0.03em' }}>
+        <div className="mt-3 pt-2.5 border-t border-[#2c2824]">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-[11px] uppercase tracking-wider text-stone-400 font-medium">
               Detected ({detections.length})
             </span>
-            <span style={{ fontSize: '10px', color: 'hsl(145, 55%, 55%)', display: 'flex', alignItems: 'center', gap: '3px' }}>
-              <Check size={10} /> Processed
-            </span>
           </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '5px', maxHeight: '90px', overflowY: 'auto', paddingRight: '2px' }}>
+          <div className="flex flex-wrap gap-1.5 max-h-[88px] overflow-y-auto">
             {detections.map((item) => (
               <div
                 key={item.itemId}
-                style={{
-                  display: 'flex', alignItems: 'center', gap: '5px',
-                  padding: '3px 7px', borderRadius: '4px',
-                  background: 'var(--bg-input)', border: '1px solid var(--border)',
-                  fontSize: '11px', color: 'var(--text-secondary)',
-                }}
+                className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#24211e] border border-[#2c2824] text-[11px] text-stone-300"
               >
                 <img
                   src={item.previewUrl}
                   alt={item.label}
-                  style={{ width: '14px', height: '14px', objectFit: 'contain', borderRadius: '2px', background: 'rgba(0,0,0,0.4)' }}
-                  onError={(e) => { (e.target as HTMLElement).style.display = 'none'; }}
+                  className="w-3.5 h-3.5 object-contain rounded-sm bg-black/40"
+                  onError={(e) => {
+                    (e.target as HTMLElement).style.display = 'none';
+                  }}
                 />
-                <span style={{ textTransform: 'capitalize', fontWeight: 500 }}>{item.label}</span>
-                <span style={{ fontSize: '10px', color: 'var(--text-muted)', fontFamily: 'JetBrains Mono, monospace' }}>
+                <span className="capitalize font-medium">{item.label}</span>
+                <span className="text-[10px] font-mono text-stone-500">
                   {Math.round(item.confidence * 100)}%
                 </span>
               </div>

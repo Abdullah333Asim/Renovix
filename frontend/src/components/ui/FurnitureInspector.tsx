@@ -1,22 +1,17 @@
-import { useMemo } from 'react';
-import { 
-  X, 
-  RotateCw, 
-  Trash2, 
-  Check
-} from 'lucide-react';
+import { useEffect, useMemo } from 'react';
+import { ArrowLeft, RotateCw, RotateCcw, Trash2, Check } from 'lucide-react';
 import { useRoomStore } from '../../store/roomStore';
-import { 
-  getTemplatesForCategory, 
-  MATERIAL_PRESETS 
+import {
+  getTemplatesForCategory,
+  MATERIAL_PRESETS,
 } from '../../catalog/furnitureCatalog';
 
 export function FurnitureInspector() {
-  const { 
-    selectedId, 
-    setSelectedId, 
-    manifest, 
-    updateFurnitureItem, 
+  const {
+    selectedId,
+    setSelectedId,
+    manifest,
+    updateFurnitureItem,
     removeFurnitureItem,
     dimensions: roomDims,
   } = useRoomStore();
@@ -26,11 +21,36 @@ export function FurnitureInspector() {
     return manifest.furniture.find((f) => f.id === selectedId) || null;
   }, [selectedId, manifest]);
 
+  // Esc key deselects object and returns right dock to Catalog
+  useEffect(() => {
+    if (!selectedItem) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (document.querySelector('.fp-modal-backdrop')) return;
+
+      const active = document.activeElement as HTMLElement | null;
+      if (
+        active &&
+        (active.tagName === 'TEXTAREA' ||
+          (active.tagName === 'INPUT' &&
+            ['text', 'number', 'search'].includes((active as HTMLInputElement).type)))
+      ) {
+        active.blur();
+        return;
+      }
+
+      setSelectedId(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedItem, setSelectedId]);
+
   if (!selectedItem) return null;
 
   const categoryTemplates = getTemplatesForCategory(selectedItem.label);
   const activeTemplateId = selectedItem.templateId || categoryTemplates[0]?.id;
   const activePreset = selectedItem.materialPreset || 'Oak Wood';
+  const activePresetMeta = MATERIAL_PRESETS[activePreset];
   const activeColor = selectedItem.colorTint || selectedItem.dominantColor || '#C49E6C';
 
   const [w, h, d] = selectedItem.dimensions;
@@ -71,37 +91,37 @@ export function FurnitureInspector() {
   };
 
   return (
-    <aside className="furniture-inspector" id="furniture-inspector" aria-label="Furniture Inspector">
-      {/* ── Header ─────────────────────────────────────────── */}
-      <div className="inspector-header">
-        <div className="inspector-title-wrap">
-          <span className="inspector-badge">{selectedItem.label.toUpperCase()}</span>
-          <h3 className="inspector-title">Object Inspector</h3>
-        </div>
-        <button 
+    <div className="dock-panel dock-panel-fade" id="furniture-inspector">
+      {/* Header: ← Catalog on left, category tag on right */}
+      <div className="dock-header">
+        <button
+          type="button"
+          className="dock-back-btn"
           onClick={() => setSelectedId(null)}
-          className="inspector-close-btn"
-          title="Close Inspector (Esc)"
+          title="Back to Catalog (Esc)"
         >
-          <X size={15} />
+          <ArrowLeft size={13} aria-hidden="true" />
+          <span>Catalog</span>
         </button>
+        <span className="inspector-badge">{selectedItem.label}</span>
       </div>
 
       <div className="inspector-content">
-        {/* ── 1. Template & Style ────────────────────────────── */}
+        {/* 1. Template Selector */}
         {categoryTemplates.length > 0 && (
           <section className="inspector-section">
-            <h4 className="text-[11px] font-medium uppercase tracking-wider text-zinc-400 mb-2">
-              Template & Style
-            </h4>
-            <div className="template-grid">
+            <div className="inspector-section-header">
+              <span className="inspector-section-title">Template</span>
+            </div>
+            <div className="template-list">
               {categoryTemplates.map((tpl) => {
                 const isSelected = activeTemplateId === tpl.id;
                 return (
                   <button
                     key={tpl.id}
                     type="button"
-                    className={`template-card ${isSelected ? 'selected' : ''}`}
+                    aria-pressed={isSelected}
+                    className={`template-option ${isSelected ? 'selected' : ''}`}
                     onClick={() => {
                       updateFurnitureItem(selectedItem.id, {
                         templateId: tpl.id,
@@ -110,15 +130,8 @@ export function FurnitureInspector() {
                       });
                     }}
                   >
-                    <div className="template-info">
-                      <span className="template-name">{tpl.name}</span>
-                      <span className="template-desc">{tpl.description}</span>
-                    </div>
-                    {isSelected && (
-                      <span className="template-check">
-                        <Check size={12} />
-                      </span>
-                    )}
+                    <span className="truncate">{tpl.name}</span>
+                    {isSelected && <Check size={12} className="template-check" aria-hidden="true" />}
                   </button>
                 );
               })}
@@ -126,72 +139,78 @@ export function FurnitureInspector() {
           </section>
         )}
 
-        {/* ── 2. Material & Finish ───────────────────────────── */}
+        {/* 2. Material Swatch Grid + Custom Hex */}
         <section className="inspector-section">
-          <h4 className="text-[11px] font-medium uppercase tracking-wider text-zinc-400 mb-2">
-            Material & Finish
-          </h4>
+          <div className="inspector-section-header">
+            <span className="inspector-section-title">Material</span>
+            <span className="inspector-active-meta">
+              {activePresetMeta?.name ?? activePreset}
+            </span>
+          </div>
 
-          {/* Sampled Color Badge */}
-          {selectedItem.dominantColor && (
-            <div className="photo-color-badge">
-              <span className="badge-sub">Sampled Color:</span>
-              <button
-                type="button"
-                className="color-pill-btn"
-                onClick={() => updateFurnitureItem(selectedItem.id, { colorTint: selectedItem.dominantColor })}
-              >
-                <span 
-                  className="color-swatch-circle" 
-                  style={{ backgroundColor: selectedItem.dominantColor }}
-                />
-                <span className="font-mono text-xs">{selectedItem.dominantColor}</span>
-              </button>
-            </div>
-          )}
-
-          {/* Material Presets Swatches */}
-          <div className="presets-label">Material Presets:</div>
-          <div className="preset-swatches-grid">
+          <div className="material-swatch-grid" role="group" aria-label="Material presets">
             {Object.entries(MATERIAL_PRESETS).map(([name, p]) => {
               const isSelected = activePreset === name;
               return (
                 <button
                   key={name}
                   type="button"
-                  className={`preset-swatch-btn ${isSelected ? 'active' : ''}`}
-                  title={`${name} (${p.category})`}
+                  aria-label={`${p.name} (${p.category})`}
+                  aria-pressed={isSelected}
+                  title={`${p.name} · ${p.category}`}
+                  className={`material-swatch-dot ${isSelected ? 'active' : ''}`}
+                  style={{ backgroundColor: p.color }}
                   onClick={() => {
                     updateFurnitureItem(selectedItem.id, {
                       materialPreset: name,
                       colorTint: p.color,
                     });
                   }}
-                >
-                  <span
-                    className="swatch-color"
-                    style={{ backgroundColor: p.color }}
-                  />
-                  <span className="swatch-name">{name}</span>
-                </button>
+                />
               );
             })}
           </div>
 
-          {/* Custom Hex Color Picker */}
           <div className="custom-color-row">
-            <span className="text-xs text-zinc-400">Custom Tint:</span>
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-stone-400">Custom</span>
+              {selectedItem.dominantColor && (
+                <button
+                  type="button"
+                  className="sampled-chip-btn"
+                  title={`Apply photo color ${selectedItem.dominantColor}`}
+                  onClick={() =>
+                    updateFurnitureItem(selectedItem.id, {
+                      colorTint: selectedItem.dominantColor,
+                    })
+                  }
+                >
+                  <span
+                    className="sampled-chip-dot"
+                    style={{ backgroundColor: selectedItem.dominantColor }}
+                  />
+                  <span>Sample</span>
+                </button>
+              )}
+            </div>
+
             <div className="color-picker-wrap">
               <input
                 type="color"
+                aria-label="Custom material color"
                 value={activeColor.startsWith('#') ? activeColor : '#C49E6C'}
-                onChange={(e) => updateFurnitureItem(selectedItem.id, { colorTint: e.target.value })}
+                onChange={(e) =>
+                  updateFurnitureItem(selectedItem.id, { colorTint: e.target.value })
+                }
                 className="native-color-picker"
               />
               <input
                 type="text"
+                aria-label="Custom material hex code"
                 value={activeColor}
-                onChange={(e) => updateFurnitureItem(selectedItem.id, { colorTint: e.target.value })}
+                onChange={(e) =>
+                  updateFurnitureItem(selectedItem.id, { colorTint: e.target.value })
+                }
                 className="hex-text-input"
                 maxLength={7}
               />
@@ -199,14 +218,13 @@ export function FurnitureInspector() {
           </div>
         </section>
 
-        {/* ── 3. Dimensions (m) ──────────────────────────────── */}
+        {/* 3. Dimensions */}
         <section className="inspector-section">
-          <h4 className="text-[11px] font-medium uppercase tracking-wider text-zinc-400 mb-2">
-            Dimensions (m)
-          </h4>
+          <div className="inspector-section-header">
+            <span className="inspector-section-title">Dimensions</span>
+          </div>
 
           <div className="dim-sliders-wrap">
-            {/* Width */}
             <div className="slider-row">
               <div className="slider-meta">
                 <span className="dim-axis">Width (X)</span>
@@ -214,6 +232,7 @@ export function FurnitureInspector() {
               </div>
               <input
                 type="range"
+                aria-label="Object width"
                 min="0.30"
                 max="4.00"
                 step="0.05"
@@ -222,11 +241,10 @@ export function FurnitureInspector() {
                   const val = parseFloat(e.target.value);
                   updateFurnitureItem(selectedItem.id, { dimensions: [val, h, d] });
                 }}
-                className="inspector-range"
+                className="range-slider"
               />
             </div>
 
-            {/* Height */}
             <div className="slider-row">
               <div className="slider-meta">
                 <span className="dim-axis">Height (Y)</span>
@@ -234,6 +252,7 @@ export function FurnitureInspector() {
               </div>
               <input
                 type="range"
+                aria-label="Object height"
                 min="0.20"
                 max="3.00"
                 step="0.05"
@@ -242,11 +261,10 @@ export function FurnitureInspector() {
                   const val = parseFloat(e.target.value);
                   updateFurnitureItem(selectedItem.id, { dimensions: [w, val, d] });
                 }}
-                className="inspector-range"
+                className="range-slider"
               />
             </div>
 
-            {/* Depth */}
             <div className="slider-row">
               <div className="slider-meta">
                 <span className="dim-axis">Depth (Z)</span>
@@ -254,6 +272,7 @@ export function FurnitureInspector() {
               </div>
               <input
                 type="range"
+                aria-label="Object depth"
                 min="0.30"
                 max="4.00"
                 step="0.05"
@@ -262,83 +281,83 @@ export function FurnitureInspector() {
                   const val = parseFloat(e.target.value);
                   updateFurnitureItem(selectedItem.id, { dimensions: [w, h, val] });
                 }}
-                className="inspector-range"
+                className="range-slider"
               />
             </div>
           </div>
         </section>
 
-        {/* ── 4. Actions & Alignments ────────────────────────── */}
+        {/* 4. Rotate & Wall Snap */}
         <section className="inspector-section">
-          <h4 className="text-[11px] font-medium uppercase tracking-wider text-zinc-400 mb-2">
-            Actions
-          </h4>
+          <div className="inspector-section-header">
+            <span className="inspector-section-title">Placement</span>
+          </div>
 
           <div className="quick-actions-row">
             <button
               type="button"
               className="action-btn"
-              onClick={() => handleRotate(Math.PI / 2)}
-              title="Rotate 90° Clockwise"
+              onClick={() => handleRotate(-Math.PI / 2)}
+              title="Rotate 90° counter-clockwise"
             >
-              <RotateCw size={13} />
-              <span>Rotate +90°</span>
+              <RotateCcw size={12} aria-hidden="true" />
+              <span>-90°</span>
             </button>
             <button
               type="button"
               className="action-btn"
-              onClick={() => handleRotate(-Math.PI / 2)}
-              title="Rotate -90° Counter-Clockwise"
+              onClick={() => handleRotate(Math.PI / 2)}
+              title="Rotate 90° clockwise"
             >
-              <RotateCw size={13} className="rotate-180" />
-              <span>Rotate -90°</span>
+              <RotateCw size={12} aria-hidden="true" />
+              <span>+90°</span>
             </button>
           </div>
 
-          <div className="wall-align-grid">
+          <div className="wall-align-grid" role="group" aria-label="Snap to wall">
             <button
               type="button"
               className="wall-align-btn"
               onClick={() => handleAlignToWall('back')}
             >
-              Back Wall
+              Back
             </button>
             <button
               type="button"
               className="wall-align-btn"
               onClick={() => handleAlignToWall('left')}
             >
-              Left Wall
+              Left
             </button>
             <button
               type="button"
               className="wall-align-btn"
               onClick={() => handleAlignToWall('right')}
             >
-              Right Wall
+              Right
             </button>
             <button
               type="button"
               className="wall-align-btn"
               onClick={() => handleAlignToWall('front')}
             >
-              Front Wall
+              Front
             </button>
           </div>
         </section>
-
-        {/* ── Delete Action ───────────────────────────────── */}
-        <div className="inspector-delete-wrap">
-          <button
-            type="button"
-            className="delete-item-btn"
-            onClick={handleDelete}
-          >
-            <Trash2 size={14} />
-            <span>Remove Object</span>
-          </button>
-        </div>
       </div>
-    </aside>
+
+      {/* Footer: Remove Object */}
+      <div className="inspector-footer">
+        <button
+          type="button"
+          className="delete-item-btn"
+          onClick={handleDelete}
+        >
+          <Trash2 size={13} aria-hidden="true" />
+          <span>Remove Object</span>
+        </button>
+      </div>
+    </div>
   );
 }

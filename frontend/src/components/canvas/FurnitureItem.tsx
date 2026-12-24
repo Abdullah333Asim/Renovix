@@ -103,7 +103,7 @@ export function FurnitureItem({ item }: FurnitureItemProps) {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isSelected, item.id, item.rotationY, manifest, setManifest, setSelectedId, updateFurnitureItem]);
 
-  const wireframeColor = isColliding ? '#ef4444' : '#818cf8';
+  const wireframeColor = isColliding ? '#ef4444' : '#e5a13d';
 
   const checkCollisions = () => {
     if (!groupRef.current || !manifest) return;
@@ -205,8 +205,8 @@ export function FurnitureItem({ item }: FurnitureItemProps) {
     isDraggingRef.current = false;
     setIsDraggingGizmo(false);
 
-    // ⚠️ DO NOT clear selectedId here — the Inspector must stay open
-    // Selection is only cleared by: Escape, clicking empty canvas, or X button
+    // Keep selectedId set after drag so the Inspector stays open.
+    // Selection is cleared by Escape, clicking empty canvas, or returning to Catalog.
     e.stopPropagation();
   };
 
@@ -305,36 +305,35 @@ export function FurnitureItem({ item }: FurnitureItemProps) {
             <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
               <div
                 style={{
-                  background: isColliding ? 'rgba(127,29,29,0.85)' : 'rgba(30,27,75,0.95)',
-                  backdropFilter: 'blur(8px)',
+                  background: isColliding ? 'rgba(127,29,29,0.9)' : 'rgba(25,23,21,0.94)',
                   border: `1px solid ${wireframeColor}`,
-                  borderRadius: 6,
-                  padding: '4px 10px',
-                  color: isColliding ? '#fca5a5' : '#e0e7ff',
-                  fontSize: 12,
-                  fontWeight: 600,
+                  borderRadius: 5,
+                  padding: '3px 9px',
+                  color: isColliding ? '#fca5a5' : '#ece8e2',
+                  fontSize: 11,
+                  fontWeight: 500,
+                  letterSpacing: '0.04em',
                   whiteSpace: 'nowrap',
                   pointerEvents: 'none',
-                  boxShadow: `0 0 10px ${wireframeColor}40`,
                 }}
               >
-                {item.label.toUpperCase()} {isColliding && '(Collision)'}
+                {item.label.toUpperCase()} {isColliding && '· Collision'}
               </div>
               <div
                 style={{
                   marginTop: '4px',
-                  background: 'rgba(0,0,0,0.7)',
-                  padding: '3px 8px',
+                  background: 'rgba(20,18,16,0.85)',
+                  padding: '2px 7px',
                   borderRadius: '4px',
-                  fontSize: '9px',
+                  fontSize: '9.5px',
                   fontWeight: 500,
-                  color: '#a5b4fc',
+                  color: '#a8a29e',
                   whiteSpace: 'nowrap',
                   pointerEvents: 'none',
-                  border: '1px solid rgba(165,180,252,0.3)',
+                  border: '1px solid #2c2824',
                 }}
               >
-                [Drag to Move | A/D to Rotate]
+                Drag to Move · A/D to Rotate
               </div>
             </div>
           </Html>

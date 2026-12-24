@@ -45,7 +45,7 @@ function Loader() {
             style={{
               width: `${progress}%`,
               height: '100%',
-              background: '#818cf8',
+              background: '#e5a13d',
               transition: 'width 0.3s',
             }}
           />

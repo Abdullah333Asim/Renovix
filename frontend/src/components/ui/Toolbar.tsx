@@ -1,17 +1,5 @@
 import { useState } from 'react';
-import { 
-  Loader2, 
-  RotateCcw, 
-  Camera, 
-  Download, 
-  Eye, 
-  Layers, 
-  Footprints,
-  Sparkles,
-  Trash2,
-  CheckCircle2,
-  AlertCircle
-} from 'lucide-react';
+import { Loader2, RotateCcw } from 'lucide-react';
 import { GLTFExporter } from 'three-stdlib';
 import { useRoomStore } from '../../store/roomStore';
 import { generateRoom } from '../../lib/api';
@@ -22,15 +10,15 @@ interface ToolbarProps {
 }
 
 export function Toolbar({ canvasRef }: ToolbarProps) {
-  const { 
-    dimensions, 
-    photos, 
-    manifest, 
-    jobStatus, 
-    cameraMode, 
-    setCameraMode, 
+  const {
+    dimensions,
+    photos,
+    manifest,
+    jobStatus,
+    cameraMode,
+    setCameraMode,
     clearScene,
-    reset 
+    reset,
   } = useRoomStore();
   const setJobStatus = useRoomStore((s) => s.setJobStatus);
   const [generating, setGenerating] = useState(false);
@@ -42,12 +30,12 @@ export function Toolbar({ canvasRef }: ToolbarProps) {
   const handleGenerate = async () => {
     try {
       setGenerating(true);
-      setJobStatus({ jobId: '', stage: 'queued', progress: 0, message: 'Submitting job…' });
+      setJobStatus({ jobId: '', stage: 'queued', progress: 0, message: 'Submitting photos…' });
       const { jobId } = await generateRoom(dimensions, photos);
-      setJobStatus({ jobId, stage: 'queued', progress: 5, message: 'Job accepted, analyzing geometry…' });
+      setJobStatus({ jobId, stage: 'queued', progress: 5, message: 'Queued for room reconstruction' });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : 'Unknown error';
-      setJobStatus({ jobId: '', stage: 'error', progress: 0, message: 'Failed to submit', error: message });
+      setJobStatus({ jobId: '', stage: 'error', progress: 0, message: 'Submission failed', error: message });
     } finally {
       setGenerating(false);
     }
@@ -62,9 +50,9 @@ export function Toolbar({ canvasRef }: ToolbarProps) {
   };
 
   const handleExportGLTF = () => {
-    const scene = (window as any).__renovix_three_scene;
+    const scene = (window as unknown as { __renovix_three_scene?: Parameters<GLTFExporter['parse']>[0] }).__renovix_three_scene;
     if (!scene) {
-      alert('3D scene not ready for export yet.');
+      alert('3D scene is not ready for export yet.');
       return;
     }
     setExporting(true);
@@ -92,124 +80,111 @@ export function Toolbar({ canvasRef }: ToolbarProps) {
 
   return (
     <header className="top-command-bar" id="top-command-bar">
-      {/* ── Left: Brand Badge ── */}
+      {/* Left: Brand */}
       <div className="brand-group">
-        <Logo size={28} />
+        <Logo size={26} />
       </div>
 
-      {/* ── Center: Viewport Mode Segmented Pill ── */}
-      <div className="viewport-mode-pill" role="tablist" aria-label="Viewport Camera Modes">
+      {/* Center: Camera Mode Segmented Switch */}
+      <div className="viewport-mode-pill" role="group" aria-label="Viewport camera modes">
         <button
           type="button"
-          role="tab"
-          aria-selected={cameraMode === '3d'}
+          aria-pressed={cameraMode === '3d'}
           className={`mode-btn ${cameraMode === '3d' ? 'active' : ''}`}
           onClick={() => setCameraMode('3d')}
           title="3D Orbit Perspective Camera"
         >
-          <Eye size={13} />
-          <span>3D Orbit</span>
+          3D Orbit
         </button>
         <button
           type="button"
-          role="tab"
-          aria-selected={cameraMode === 'top_down'}
+          aria-pressed={cameraMode === 'top_down'}
           className={`mode-btn ${cameraMode === 'top_down' ? 'active' : ''}`}
           onClick={() => setCameraMode('top_down')}
-          title="2D Top-Down Floorplan Perspective"
+          title="2D Top-Down Floorplan Camera"
         >
-          <Layers size={13} />
-          <span>2D Top-Down</span>
+          2D Top-Down
         </button>
         <button
           type="button"
-          role="tab"
-          aria-selected={cameraMode === 'walkthrough'}
+          aria-pressed={cameraMode === 'walkthrough'}
           className={`mode-btn ${cameraMode === 'walkthrough' ? 'active' : ''}`}
           onClick={() => setCameraMode('walkthrough')}
-          title="First-Person Eye-Level Walkthrough"
+          title="First-Person Walkthrough Camera"
         >
-          <Footprints size={13} />
-          <span>Walkthrough</span>
+          Walkthrough
         </button>
       </div>
 
-      {/* ── Right: Quick Action Controls & Status ── */}
-      <div className="actions-group">
-        {/* Status Pill */}
-        {jobStatus && (
+      {/* Right: Studio Actions */}
+      <div className="actions-group" role="toolbar" aria-label="Workspace actions">
+        {jobStatus && jobStatus.stage !== 'idle' && (
           <div className={`status-pill status-${jobStatus.stage}`}>
-            {isRunning && <Loader2 size={12} className="animate-spin text-amber-400" />}
-            {jobStatus.stage === 'ready' && <CheckCircle2 size={12} className="text-emerald-400" />}
-            {jobStatus.stage === 'error' && <AlertCircle size={12} className="text-red-400" />}
-            <span className="status-text">
+            {isRunning && <Loader2 size={11} className="animate-spin text-amber-400" aria-hidden="true" />}
+            <span>
               {isRunning ? `${jobStatus.progress}%` : jobStatus.stage === 'ready' ? 'Ready' : 'Error'}
             </span>
           </div>
         )}
 
-        {/* Clear Scene */}
         <button
           type="button"
-          className="cmd-btn cmd-btn-subtle"
+          className="cmd-btn"
           onClick={clearScene}
           disabled={!manifest || manifest.furniture.length === 0}
-          title="Clear all furniture from the room"
+          title="Remove all furniture from the room"
         >
-          <Trash2 size={14} />
-          <span>Clear</span>
+          Clear
         </button>
 
-        {/* Export GLTF */}
         <button
           type="button"
-          className="cmd-btn cmd-btn-subtle"
+          className="cmd-btn"
           onClick={handleExportGLTF}
           disabled={exporting}
-          title="Export room & furniture as a 3D GLTF model"
+          title="Export room and furniture as GLTF"
         >
-          {exporting ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />}
-          <span>Export GLTF</span>
+          {exporting && <Loader2 size={12} className="animate-spin" aria-hidden="true" />}
+          <span>Export</span>
         </button>
 
-        {/* Take Snapshot */}
         <button
           type="button"
-          className="cmd-btn cmd-btn-subtle"
+          className="cmd-btn"
           onClick={handleScreenshot}
-          title="Take high-resolution canvas snapshot"
+          title="Save viewport image snapshot"
         >
-          <Camera size={14} />
-          <span>Snapshot</span>
+          Snapshot
         </button>
 
-        {/* Reset All */}
         <button
           type="button"
-          className="cmd-btn-icon text-red-400/80 hover:text-red-300 hover:bg-red-950/30"
+          className="cmd-btn-icon"
           onClick={reset}
-          title="Reset entire project and settings"
+          aria-label="Reset project"
+          title="Reset project and settings"
         >
-          <RotateCcw size={14} />
+          <RotateCcw size={13} aria-hidden="true" />
         </button>
 
-        <div className="cmd-divider" />
+        <span className="cmd-divider" role="separator" aria-orientation="vertical" />
 
-        {/* Primary Generate Scene Button */}
         <button
           type="button"
           id="btn-generate"
-          className={`cmd-btn-primary ${!canGenerate || isRunning ? 'disabled' : ''}`}
+          className="cmd-btn-primary"
           disabled={!canGenerate || isRunning}
           onClick={handleGenerate}
-          title={photos.length === 0 ? 'Upload at least 1 room photo first' : isRunning ? 'Analyzing...' : 'Generate 3D room layout'}
+          title={
+            photos.length === 0
+              ? 'Upload at least one room photo in Room Photos'
+              : isRunning
+                ? 'Building room layout…'
+                : 'Generate 3D room from uploaded photos'
+          }
         >
-          {generating || isRunning ? (
-            <Loader2 size={14} className="animate-spin" />
-          ) : (
-            <Sparkles size={14} />
-          )}
-          <span>{isRunning ? 'Processing…' : 'Generate Scene'}</span>
+          {(generating || isRunning) && <Loader2 size={13} className="animate-spin" aria-hidden="true" />}
+          <span>{isRunning ? 'Building…' : 'Generate from Photos'}</span>
         </button>
       </div>
     </header>

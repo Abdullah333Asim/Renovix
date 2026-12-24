@@ -220,7 +220,7 @@ export function useSSE(jobId: string | null) {
           useRoomStore.getState().setDoor(manifest.roomDimensions.door);
         }
 
-        setJobStatus({ jobId, stage: 'ready', progress: 100, message: 'Scene ready!' });
+        setJobStatus({ jobId, stage: 'ready', progress: 100, message: 'Scene ready' });
         es.close();
       } catch (err) {
         console.error('[SSE] Failed to parse manifest:', err);
