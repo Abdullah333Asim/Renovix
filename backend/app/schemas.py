@@ -3,8 +3,8 @@ Pydantic schemas for all API request / response bodies.
 """
 from __future__ import annotations
 from enum import Enum
-from typing import Optional
-from pydantic import BaseModel, Field
+from typing import Literal, Optional
+from pydantic import BaseModel, Field, field_validator
 
 
 # ─── Enums ────────────────────────────────────────────────────────────────────
@@ -26,8 +26,15 @@ class DoorConfig(BaseModel):
     position: float = Field(0.0, description="Metric offset along wall relative to wall center (meters)")
     widthM: float = Field(0.9, alias="width_m", description="Door width in meters")
     heightM: float = Field(2.1, alias="height_m", description="Door height in meters")
-    swing: Optional[str] = Field("inward", description="Door swing direction: 'inward' or 'outward'")
+    swing: Literal["inward", "outward"] = Field("inward", description="Door swing direction: 'inward' or 'outward'")
     segmentIndex: Optional[int] = Field(0, alias="segment_index", description="Perimeter wall segment index for polygon rooms")
+
+    @field_validator("swing", mode="before")
+    @classmethod
+    def _normalize_swing(cls, v: object) -> str:
+        if isinstance(v, str) and v.strip().lower() in ("inward", "outward"):
+            return v.strip().lower()
+        return "inward"
 
     model_config = {
         "populate_by_name": True,
@@ -68,6 +75,18 @@ class FurnitureItem(BaseModel):
     color_tint: Optional[str] = Field(None, description="Active PBR color tint hex")
     material_preset: Optional[str] = Field(None, description="Active material preset name")
     placement: str = Field("floor", description="'floor' for floor items, 'wall' for wall-mounted items")
+    placement_type: Literal["floor", "wall", "surface"] = Field(
+        "floor",
+        description="Phase 3 placement mode: 'floor' | 'wall' | 'surface'"
+    )
+    attached_wall: Optional[Literal["front", "back", "left", "right"]] = Field(
+        None,
+        description="Attached room wall for wall-mounted items ('front' | 'back' | 'left' | 'right')"
+    )
+    parent_id: Optional[str] = Field(
+        None,
+        description="Parent furniture ID when this item is stacked on a supporting surface"
+    )
     mesh_source: str = Field("template", description="Active mesh source: 'template' | 'reconstruction'")
 
 
