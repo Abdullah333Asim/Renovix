@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
+import { AlertCircle, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { SceneCanvas } from './components/canvas/SceneCanvas';
 import { DimensionPanel } from './components/ui/DimensionPanel';
 import { StatusBar } from './components/ui/StatusBar';
@@ -57,7 +57,7 @@ function DesktopRequiredNotice() {
         <Logo size={38} />
         <h1 className="desktop-gate-heading">Desktop Required</h1>
         <p className="desktop-gate-copy">
-          Renovix is a 3D spatial studio designed for desktop and laptop browsers.
+          Renovix requires a desktop or laptop browser with a pointer device.
         </p>
       </div>
     </main>
@@ -71,9 +71,20 @@ function StudioWorkspace() {
   const manifest = useRoomStore((s) => s.manifest);
   const photoWizardOpen = useRoomStore((s) => s.photoWizardOpen);
   const setPhotoWizardOpen = useRoomStore((s) => s.setPhotoWizardOpen);
+  const studioNotice = useRoomStore((s) => s.studioNotice);
+  const dismissNotice = useRoomStore((s) => s.dismissNotice);
   const handleClosePhotoWizard = useCallback(() => {
     setPhotoWizardOpen(false);
   }, [setPhotoWizardOpen]);
+
+  // Auto-dismiss informational notices after 5s; keep warnings/errors persistent until dismissed
+  useEffect(() => {
+    if (!studioNotice || studioNotice.tone !== 'info') return;
+    const timer = window.setTimeout(() => {
+      dismissNotice();
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [studioNotice, dismissNotice]);
 
   const [leftDockOpen, setLeftDockOpen] = useState(true);
   const [rightDockOpen, setRightDockOpen] = useState(true);
@@ -136,6 +147,33 @@ function StudioWorkspace() {
           <div className="canvas-container">
             <SceneCanvas canvasRef={canvasRef} />
           </div>
+
+          {studioNotice && !photoWizardOpen && (
+            <div
+              className="studio-notice-region"
+              role="region"
+              aria-label="Notifications"
+            >
+              <div
+                id="studio-notice"
+                className={`studio-notice studio-notice-${studioNotice.tone}`}
+                role={studioNotice.tone === 'error' ? 'alert' : 'status'}
+              >
+                {studioNotice.tone === 'error' && (
+                  <AlertCircle size={13} className="studio-notice-icon" aria-hidden="true" />
+                )}
+                <span className="studio-notice-text">{studioNotice.message}</span>
+                <button
+                  type="button"
+                  className="studio-notice-close"
+                  onClick={dismissNotice}
+                  aria-label="Dismiss notification"
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="viewport-hints" aria-hidden="true">
             {selectedItem ? (

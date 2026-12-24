@@ -41,7 +41,8 @@ export function FurnitureInspector() {
   if (!selectedItem) return null;
 
   const placementMeta = resolveItemPlacementMeta(selectedItem);
-  const isWallItem = placementMeta.placementType === 'wall';
+  const isCustomModel = Boolean(selectedItem.isCustomModel);
+  const isWallItem = !isCustomModel && placementMeta.placementType === 'wall';
   const isCustomPoly =
     roomDims.shapeType === 'custom_polygon' &&
     Boolean(roomDims.polygonVertices && roomDims.polygonVertices.length >= 3);
@@ -49,13 +50,14 @@ export function FurnitureInspector() {
 
   // Keep template options compatible with the item's placement type (wall vs floor/surface)
   const categoryTemplates = useMemo(() => {
+    if (isCustomModel) return [];
     if (isWallItem) {
       return CATALOG_ITEMS.filter((t) => t.placementType === 'wall');
     }
     const raw = getTemplatesForCategory(selectedItem.label);
     const filtered = raw.filter((t) => t.placementType !== 'wall');
     return filtered.length > 0 ? filtered : raw;
-  }, [isWallItem, selectedItem.label]);
+  }, [isCustomModel, isWallItem, selectedItem.label]);
 
   const activeTemplateId = selectedItem.templateId || categoryTemplates[0]?.id;
   const activePreset = selectedItem.materialPreset || 'Oak Wood';
@@ -137,13 +139,26 @@ export function FurnitureInspector() {
           <span>Catalog</span>
         </button>
         <span className="inspector-badge">
-          {isWallItem ? 'Wall Mount' : selectedItem.label}
+          {isCustomModel ? '3D Model' : isWallItem ? 'Wall Mount' : selectedItem.label}
         </span>
       </div>
 
       <div className="inspector-content">
-        {/* 1. Template Selector */}
-        {categoryTemplates.length > 0 && (
+        {/* Custom Imported Model Metadata */}
+        {isCustomModel && (
+          <section className="inspector-section">
+            <div className="inspector-section-header">
+              <span className="inspector-section-title">Imported Model</span>
+              <span className="inspector-active-meta">GLB</span>
+            </div>
+            <div className="inspector-model-meta" title={selectedItem.customModelName || selectedItem.label}>
+              {selectedItem.customModelName || selectedItem.label}
+            </div>
+          </section>
+        )}
+
+        {/* 1. Template Selector (procedural catalog items only) */}
+        {!isCustomModel && categoryTemplates.length > 0 && (
           <section className="inspector-section">
             <div className="inspector-section-header">
               <span className="inspector-section-title">Template</span>
@@ -177,7 +192,8 @@ export function FurnitureInspector() {
           </section>
         )}
 
-        {/* 2. Material Swatch Grid + Custom Hex */}
+        {/* 2. Material Swatch Grid + Custom Hex (procedural catalog items only) */}
+        {!isCustomModel && (
         <section className="inspector-section">
           <div className="inspector-section-header">
             <span className="inspector-section-title">Material</span>
@@ -255,6 +271,7 @@ export function FurnitureInspector() {
             </div>
           </div>
         </section>
+        )}
 
         {/* 3. Dimensions */}
         <section className="inspector-section">

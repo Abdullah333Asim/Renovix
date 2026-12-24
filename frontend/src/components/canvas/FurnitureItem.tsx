@@ -7,6 +7,7 @@ import type { FurnitureItem as FurnitureItemType, WallAttachmentId } from '../..
 import { useRoomStore } from '../../store/roomStore';
 import { resolveItemPlacementMeta } from '../../catalog/furnitureCatalog';
 import { ProceduralFurnitureMesh } from './ProceduralFurnitureMesh';
+import { cloneCustomModelScene, getCustomModel } from '../../utils/customModelLoader';
 import {
   GRID_SNAP_M,
   buildFloorObstaclesForSurfaceItem,
@@ -65,6 +66,40 @@ function RawGLTFModel({ item }: { item: FurnitureItemType }) {
   }, [scene, item.colorTint]);
 
   return <primitive object={clonedScene} />;
+}
+
+function CustomGLBModel({ item }: { item: FurnitureItemType }) {
+  const clonedScene = useMemo(() => {
+    return cloneCustomModelScene(item.customModelId);
+  }, [item.customModelId]);
+
+  const baseDims = useMemo<[number, number, number]>(() => {
+    if (item.customModelBaseDims && item.customModelBaseDims.every((n) => n > 1e-4)) {
+      return item.customModelBaseDims;
+    }
+    const reg = getCustomModel(item.customModelId);
+    if (reg) return reg.baseDimensions;
+    return item.dimensions;
+  }, [item.customModelBaseDims, item.customModelId, item.dimensions]);
+
+  const scaleX = baseDims[0] > 1e-4 ? item.dimensions[0] / baseDims[0] : 1;
+  const scaleY = baseDims[1] > 1e-4 ? item.dimensions[1] / baseDims[1] : 1;
+  const scaleZ = baseDims[2] > 1e-4 ? item.dimensions[2] / baseDims[2] : 1;
+
+  if (!clonedScene) {
+    return (
+      <mesh position={[0, item.dimensions[1] / 2, 0]} castShadow receiveShadow>
+        <boxGeometry args={[item.dimensions[0], item.dimensions[1], item.dimensions[2]]} />
+        <meshStandardMaterial color="#78716c" roughness={0.85} />
+      </mesh>
+    );
+  }
+
+  return (
+    <group scale={[scaleX, scaleY, scaleZ]}>
+      <primitive object={clonedScene} />
+    </group>
+  );
 }
 
 /**
@@ -788,7 +823,8 @@ export function FurnitureItem({ item }: FurnitureItemProps) {
     }
   };
 
-  const isTemplateMode = item.meshSource !== 'reconstruction';
+  const isCustomGlb = Boolean(item.isCustomModel && item.customModelId);
+  const isTemplateMode = !isCustomGlb && item.meshSource !== 'reconstruction';
 
   return (
     <group
@@ -803,7 +839,9 @@ export function FurnitureItem({ item }: FurnitureItemProps) {
     >
       {/* ── 3D Mesh Content (cutaway synced for wall-mounted items) ── */}
       <group ref={meshGroupRef}>
-        {isTemplateMode ? (
+        {isCustomGlb ? (
+          <CustomGLBModel item={item} />
+        ) : isTemplateMode ? (
           <ProceduralFurnitureMesh
             templateId={item.templateId}
             category={item.label}

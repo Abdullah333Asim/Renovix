@@ -359,7 +359,7 @@ function useStudioKeyboardShortcuts() {
         tag === 'TEXTAREA' ||
         tag === 'SELECT' ||
         (tag === 'INPUT' &&
-          ['text', 'number', 'search', 'email', 'password', 'url'].includes(
+          ['text', 'number', 'search', 'email', 'password', 'url', 'range'].includes(
             (active as HTMLInputElement).type,
           ));
 

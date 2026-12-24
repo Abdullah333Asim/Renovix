@@ -28,27 +28,27 @@ interface PhotoSlotConfig {
 const PHOTO_SLOTS: readonly PhotoSlotConfig[] = [
   {
     angle: 'back',
-    title: 'Back Wall View',
+    title: 'Back Wall',
     required: true,
-    hint: 'Standing near the entrance looking into the room',
+    hint: 'Facing into the room from the entrance',
   },
   {
     angle: 'left',
-    title: 'Left Wall View',
+    title: 'Left Wall',
     required: false,
-    hint: 'Looking directly toward the left wall',
+    hint: 'Facing the left wall',
   },
   {
     angle: 'right',
-    title: 'Right Wall View',
+    title: 'Right Wall',
     required: false,
-    hint: 'Looking directly toward the right wall',
+    hint: 'Facing the right wall',
   },
   {
     angle: 'front',
-    title: 'Entrance / Front Wall View',
+    title: 'Front Wall',
     required: false,
-    hint: 'Looking back toward the entrance and door',
+    hint: 'Facing back toward the entrance',
   },
 ];
 
@@ -350,7 +350,7 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
     setSubmitError(null);
 
     if (!photoSlots.back) {
-      setSlotError('Add a Back Wall View photo to build your 3D room.');
+      setSlotError('Add a Back Wall photo before building the room.');
       return;
     }
 
@@ -385,7 +385,7 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
         jobId: res.jobId,
         stage: 'queued',
         progress: 5,
-        message: 'Queued for multi-view room analysis…',
+        message: 'Queued…',
       });
     } catch (err: unknown) {
       const message =
@@ -412,10 +412,10 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
 
   const progressMessage =
     isSubmitting
-      ? 'Uploading room photos…'
+      ? 'Uploading photos…'
       : sessionJobId && jobStatus && jobStatus.jobId === sessionJobId
-        ? jobStatus.message || 'Analyzing room layout…'
-        : 'Preparing room analysis…';
+        ? jobStatus.message || 'Analyzing photos…'
+        : 'Preparing…';
 
   const dialogClosedByAttr = {
     closedby: isBusy ? 'none' : 'any',
@@ -438,7 +438,7 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
       <div className="pw-header">
         <div className="pw-header-left">
           <h1 id={headingId} className="pw-title">
-            Generate from Photos
+            From Photos
           </h1>
           <nav aria-label="Wizard steps" className="pw-step-nav">
             <ol className="pw-steps">
@@ -451,7 +451,7 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
                   onClick={() => handleGoToStep(1)}
                 >
                   <span className="pw-step-num">1</span>
-                  <span>Room Setup</span>
+                  <span>Room</span>
                 </button>
               </li>
               <li className="pw-step-sep" aria-hidden="true">/</li>
@@ -464,7 +464,7 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
                   onClick={() => handleGoToStep(2)}
                 >
                   <span className="pw-step-num">2</span>
-                  <span>Room Photos ({stagedCount}/4)</span>
+                  <span>Photos ({stagedCount}/4)</span>
                 </button>
               </li>
             </ol>
@@ -476,7 +476,7 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
           className="fp-close-button"
           onClick={requestDismiss}
           disabled={isBusy}
-          aria-label="Close Generate from Photos wizard"
+          aria-label="Close photo import dialog"
           title={isBusy ? 'Wait for room build to finish' : 'Close (Esc)'}
         >
           <X size={16} aria-hidden="true" />
@@ -496,10 +496,10 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
           >
             <div className="pw-section-intro">
               <h2 ref={step1HeadingRef} tabIndex={-1} className="pw-section-heading">
-                Room Dimensions &amp; Door
+                Room Setup
               </h2>
               <p className="pw-section-sub">
-                Provide exact room measurements or let the pipeline calibrate proportions from furniture scale anchors.
+                Enter your room dimensions or estimate them from the uploaded photos.
               </p>
             </div>
 
@@ -571,7 +571,7 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
               </div>
             ) : (
               <div className="pw-info-note">
-                Room width, length, and ceiling height will be estimated from visible anchors such as beds, doorways, and desks.
+                Width, length, and ceiling height will be estimated from furniture and doorway scale.
               </div>
             )}
 
@@ -589,7 +589,7 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
               <label htmlFor="pw-detect-door" className="pw-checkbox-label">
                 <span className="pw-checkbox-title">Detect door from photos</span>
                 <span className="pw-checkbox-sub">
-                  Uncheck to preserve your current door wall, offset, and swing settings.
+                  Uncheck to keep the current door placement.
                 </span>
               </label>
             </div>
@@ -605,7 +605,7 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
           >
             <div className="pw-section-intro">
               <h2 ref={step2HeadingRef} tabIndex={-1} className="pw-section-heading">
-                Directional Room Photos
+                Room Photos
               </h2>
             </div>
 
@@ -701,7 +701,7 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
             </div>
 
             <p className="pw-direction-note">
-              Matching each photo to its wall direction produces accurate furniture and door placement.
+              Matching each photo to its wall direction improves furniture and door placement.
             </p>
 
             {/* Inline Slot Validation Error */}
@@ -805,7 +805,7 @@ export function PhotoWizardModal({ onClose }: PhotoWizardModalProps) {
                 disabled={!hasRequiredBackPhoto || isBusy}
               >
                 {isBusy && <Loader2 size={13} className="animate-spin" aria-hidden="true" />}
-                <span>{isBusy ? 'Building Room…' : 'Build 3D Room'}</span>
+                <span>{isBusy ? 'Building…' : 'Build Room'}</span>
               </button>
             </div>
           </>

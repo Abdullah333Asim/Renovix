@@ -42,13 +42,23 @@ export interface FurnitureItem {
   templateId?: string;
   colorTint?: string;
   materialPreset?: string;
-  meshSource?: 'template' | 'reconstruction';
+  meshSource?: 'template' | 'reconstruction' | 'custom_glb';
   placement?: 'floor' | 'wall';
   placementType?: PlacementType;
   isRug?: boolean;
   supportsStacking?: boolean;
   parentId?: string | null;
   attachedWall?: WallAttachmentId;
+  isCustomModel?: boolean;
+  customModelId?: string;
+  customModelName?: string;
+  customModelBaseDims?: [number, number, number];
+}
+
+export interface StudioNotice {
+  id: string;
+  tone: 'info' | 'warning' | 'error';
+  message: string;
 }
 
 export interface DetectionReviewItem {

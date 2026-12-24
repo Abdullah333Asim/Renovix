@@ -8,8 +8,15 @@ import type {
   DetectionReviewItem,
   FurnitureItem,
   DoorConfig,
+  StudioNotice,
   WallAttachmentId,
 } from '../types/room';
+import {
+  clearAllCustomModels,
+  pruneUnusedCustomModels,
+  type ImportedCustomModelResult,
+} from '../utils/customModelLoader';
+import type { HydratedProjectData } from '../utils/projectSerializer';
 import {
   getTemplateById,
   CATALOG_ITEMS,
@@ -61,7 +68,33 @@ function cloneFurniture(items: FurnitureItem[]): FurnitureItem[] {
     ...f,
     dimensions: [f.dimensions[0], f.dimensions[1], f.dimensions[2]] as [number, number, number],
     position: [f.position[0], f.position[1], f.position[2]] as [number, number, number],
+    ...(f.customModelBaseDims
+      ? {
+          customModelBaseDims: [
+            f.customModelBaseDims[0],
+            f.customModelBaseDims[1],
+            f.customModelBaseDims[2],
+          ] as [number, number, number],
+        }
+      : {}),
   }));
+}
+
+function collectRetainedCustomModelIds(
+  current: FurnitureItem[],
+  past: SceneHistorySnapshot[],
+  future: SceneHistorySnapshot[],
+): Set<string> {
+  const retained = new Set<string>();
+  const scan = (list: FurnitureItem[]) => {
+    for (const item of list) {
+      if (item.customModelId) retained.add(item.customModelId);
+    }
+  };
+  scan(current);
+  past.forEach((snap) => scan(snap.furniture));
+  future.forEach((snap) => scan(snap.furniture));
+  return retained;
 }
 
 function pushPast(
@@ -258,6 +291,10 @@ interface RoomStore {
   manifest: SceneManifest | null;
   setManifest: (m: SceneManifest | null) => void;
   loadGeneratedScene: (manifest: SceneManifest, options?: LoadGeneratedSceneOptions) => void;
+  loadProjectFile: (data: HydratedProjectData) => void;
+  studioNotice: StudioNotice | null;
+  showNotice: (tone: StudioNotice['tone'], message: string) => void;
+  dismissNotice: () => void;
   selectedId: string | null;
   setSelectedId: (id: string | null) => void;
   isDraggingGizmo: boolean;
@@ -276,6 +313,7 @@ interface RoomStore {
     customPosition?: [number, number, number],
     options?: AddFurnitureOptions,
   ) => void;
+  addCustomModelItem: (model: ImportedCustomModelResult) => void;
   removeFurnitureItem: (id: string) => void;
   updateFurnitureItem: (id: string, updates: Partial<FurnitureItem>, options?: UpdateOptions) => void;
   clearScene: () => void;
@@ -598,6 +636,10 @@ export const useRoomStore = create<RoomStore>()(
             furniture: reclampedFurniture,
           };
 
+          pruneUnusedCustomModels(
+            collectRetainedCustomModelIds(reclampedFurniture, nextPast, []),
+          );
+
           return {
             historyPast: nextPast,
             historyFuture: [],
@@ -609,6 +651,54 @@ export const useRoomStore = create<RoomStore>()(
             hoveredStackParentId: null,
           };
         }),
+      loadProjectFile: (data) =>
+        set((s) => {
+          const priorFurniture = s.manifest?.furniture ?? [];
+          const nextPast = pushPast(s.historyPast, priorFurniture, {
+            dimensions: s.dimensions,
+            wallColor: s.wallColor,
+            floorColor: s.floorColor,
+          });
+
+          const nextDimensions: RoomDimensions = {
+            ...cloneDimensions(data.dimensions),
+            wallColor: data.wallColor,
+            floorColor: data.floorColor,
+          };
+
+          const reclamped = reclampFurnitureToRoom(data.furniture, nextDimensions);
+          const nextManifest: SceneManifest = {
+            jobId: `project_${Date.now()}`,
+            roomDimensions: nextDimensions,
+            textures: {},
+            furniture: reclamped,
+          };
+
+          pruneUnusedCustomModels(
+            collectRetainedCustomModelIds(reclamped, nextPast, []),
+          );
+
+          return {
+            historyPast: nextPast,
+            historyFuture: [],
+            dimensions: nextDimensions,
+            wallColor: data.wallColor,
+            floorColor: data.floorColor,
+            manifest: nextManifest,
+            selectedId: null,
+            hoveredStackParentId: null,
+          };
+        }),
+      studioNotice: null,
+      showNotice: (tone, message) =>
+        set({
+          studioNotice: {
+            id: `notice_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            tone,
+            message,
+          },
+        }),
+      dismissNotice: () => set({ studioNotice: null }),
       selectedId: null,
       setSelectedId: (id) => set({ selectedId: id }),
       isDraggingGizmo: false,
@@ -882,12 +972,70 @@ export const useRoomStore = create<RoomStore>()(
             furniture: [],
           };
 
+          const nextPast = pushPast(s.historyPast, existingFurniture);
+          const nextFurniture = [...existingFurniture, newItem];
+          pruneUnusedCustomModels(collectRetainedCustomModelIds(nextFurniture, nextPast, []));
+
           return {
-            historyPast: pushPast(s.historyPast, existingFurniture),
+            historyPast: nextPast,
             historyFuture: [],
             manifest: {
               ...currentManifest,
-              furniture: [...existingFurniture, newItem],
+              furniture: nextFurniture,
+            },
+            selectedId: uniqueId,
+          };
+        }),
+      addCustomModelItem: (model) =>
+        set((s) => {
+          const uniqueId = `item_glb_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          const existingFurniture = s.manifest?.furniture ?? [];
+          const [w, h, d] = model.dimensions;
+
+          const [spawnX, spawnZ] = findOpenSpawnPosition(
+            [0, 0],
+            w,
+            d,
+            0,
+            s.dimensions,
+            existingFurniture,
+            false,
+          );
+
+          const newItem: FurnitureItem = {
+            id: uniqueId,
+            label: model.label,
+            glbUrl: '',
+            dimensions: [w, h, d],
+            position: [spawnX, 0, spawnZ],
+            rotationY: 0,
+            meshSource: 'custom_glb',
+            placement: 'floor',
+            placementType: 'floor',
+            parentId: null,
+            isCustomModel: true,
+            customModelId: model.modelId,
+            customModelName: model.fileName,
+            customModelBaseDims: [w, h, d],
+          };
+
+          const currentManifest = s.manifest || {
+            jobId: 'custom_room',
+            roomDimensions: s.dimensions,
+            textures: {},
+            furniture: [],
+          };
+
+          const nextPast = pushPast(s.historyPast, existingFurniture);
+          const nextFurniture = [...existingFurniture, newItem];
+          pruneUnusedCustomModels(collectRetainedCustomModelIds(nextFurniture, nextPast, []));
+
+          return {
+            historyPast: nextPast,
+            historyFuture: [],
+            manifest: {
+              ...currentManifest,
+              furniture: nextFurniture,
             },
             selectedId: uniqueId,
           };
@@ -1117,8 +1265,14 @@ export const useRoomStore = create<RoomStore>()(
       clearScene: () =>
         set((s) => {
           if (!s.manifest || s.manifest.furniture.length === 0) return s;
+          const nextPast = pushPast(s.historyPast, s.manifest.furniture, {
+            dimensions: s.dimensions,
+            wallColor: s.wallColor,
+            floorColor: s.floorColor,
+          });
+          pruneUnusedCustomModels(collectRetainedCustomModelIds([], nextPast, []));
           return {
-            historyPast: pushPast(s.historyPast, s.manifest.furniture),
+            historyPast: nextPast,
             historyFuture: [],
             manifest: {
               ...s.manifest,
@@ -1128,7 +1282,8 @@ export const useRoomStore = create<RoomStore>()(
             hoveredStackParentId: null,
           };
         }),
-      reset: () =>
+      reset: () => {
+        clearAllCustomModels();
         set({
           dimensions: DEFAULT_DIMENSIONS,
           wallColor: DEFAULT_DIMENSIONS.wallColor || '#e8e2d9',
@@ -1141,12 +1296,14 @@ export const useRoomStore = create<RoomStore>()(
           jobStatus: null,
           detections: [],
           manifest: null,
+          studioNotice: null,
           selectedId: null,
           isDraggingGizmo: false,
           hoveredStackParentId: null,
           historyPast: [],
           historyFuture: [],
-        }),
+        });
+      },
     }),
     { name: 'room-store' }
   )

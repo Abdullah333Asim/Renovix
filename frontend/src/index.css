@@ -157,9 +157,139 @@ html, body, #root {
 .brand-group {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   justify-self: start;
   min-width: 0;
+}
+
+/* Desktop File Menu (Top-Layer Popover + Anchor Positioning with Fallback) */
+.file-menu-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.file-menu-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-block-size: 28px;
+  padding: 4px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: var(--transition);
+}
+
+@media (hover: hover) {
+  .file-menu-trigger:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+    border-color: var(--border);
+  }
+}
+
+.file-menu-trigger[aria-expanded="true"] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--border);
+}
+
+.file-menu-chevron {
+  color: var(--text-muted);
+  transition: transform 0.14s ease;
+}
+
+.file-menu-trigger[aria-expanded="true"] .file-menu-chevron {
+  transform: rotate(180deg);
+}
+
+.file-menu-popover {
+  padding: 4px;
+  min-inline-size: 204px;
+  background: var(--bg-panel);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.52);
+}
+
+@supports (position-area: block-end) {
+  .file-menu-popover {
+    inset: auto;
+    margin: 4px 0 0 0;
+    position-area: block-end span-inline-end;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+}
+
+@supports not (position-area: block-end) {
+  .file-menu-popover {
+    position: fixed;
+    inset: auto;
+    margin: 0;
+  }
+}
+
+.file-menu-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.file-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-block-size: 30px;
+  padding: 5px 9px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 400;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: var(--transition);
+}
+
+@media (hover: hover) {
+  .file-menu-item:hover:not(:disabled) {
+    background: var(--bg-hover);
+  }
+}
+
+.file-menu-item:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.file-menu-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.file-menu-sep {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 4px 4px;
+}
+
+.toolbar-busy-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: 4px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
 }
 
 /* Viewport Mode Segmented Switch */
@@ -481,6 +611,7 @@ html, body, #root {
 .accordion-meta {
   font-size: 10.5px;
   font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
@@ -587,7 +718,7 @@ html, body, #root {
 
 .axis-tag {
   font-size: 10px;
-  font-family: 'JetBrains Mono', monospace;
+  font-weight: 500;
   color: var(--text-muted);
   width: 12px;
   text-align: center;
@@ -615,6 +746,7 @@ html, body, #root {
   padding: 5px 8px;
   font-size: 12px;
   font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
   color: var(--text-primary);
   width: 100%;
   min-width: 0;
@@ -629,6 +761,7 @@ html, body, #root {
   color: var(--text-muted);
   padding: 0 8px 0 2px;
   font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -663,6 +796,7 @@ html, body, #root {
 .custom-row-value {
   color: var(--text-primary);
   font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
   font-size: 11px;
 }
 
@@ -722,6 +856,7 @@ html, body, #root {
   justify-content: space-between;
   font-size: 10px;
   font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   margin-top: -2px;
 }
@@ -789,6 +924,7 @@ html, body, #root {
 .color-hex-tag {
   font-size: 11px;
   font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
   min-width: 58px;
   text-align: right;
@@ -972,15 +1108,83 @@ html, body, #root {
   left: 50%;
   transform: translateX(-50%);
   display: flex;
-  gap: 12px;
-  background: rgba(25, 23, 21, 0.88);
+  gap: 10px;
+  background: rgba(25, 23, 21, 0.9);
   border: 1px solid var(--border);
-  border-radius: 100px;
-  padding: 5px 14px;
+  border-radius: var(--radius-sm);
+  padding: 4px 12px;
   font-size: 11px;
   color: var(--text-muted);
   pointer-events: none;
   white-space: nowrap;
+}
+
+/* Understated Studio Notice Bar (Project Load / Save / GLB Import Feedback) */
+.studio-notice-region {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 35;
+  max-width: min(520px, calc(100% - 32px));
+  pointer-events: none;
+}
+
+.studio-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px 7px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-primary);
+  pointer-events: auto;
+}
+
+.studio-notice-warning {
+  border-color: rgba(217, 152, 58, 0.45);
+}
+
+.studio-notice-error {
+  background: #231616;
+  border-color: rgba(220, 38, 38, 0.45);
+  color: #fecaca;
+}
+
+.studio-notice-icon {
+  color: #f87171;
+  flex-shrink: 0;
+}
+
+.studio-notice-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.studio-notice-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: var(--transition);
+}
+
+@media (hover: hover) {
+  .studio-notice-close:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
 }
 
 /* ─────────────────────────────────────────────────────────────────────────────
@@ -1023,6 +1227,7 @@ html, body, #root {
   font-size: 10.5px;
   color: var(--text-muted);
   font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
 }
 
 .dock-back-btn {
@@ -1246,6 +1451,7 @@ html, body, #root {
 
 .card-dim {
   font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
   font-size: 10px;
   color: var(--text-muted);
   margin-top: auto;
@@ -1381,22 +1587,35 @@ html, body, #root {
   width: 100%;
   aspect-ratio: 1;
   border-radius: 50%;
-  border: 1.5px solid rgba(255, 250, 244, 0.16);
+  border: 1px solid rgba(255, 250, 244, 0.18);
   cursor: pointer;
-  transition: transform 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+  transition: transform 0.12s ease, border-color 0.12s ease;
   padding: 0;
 }
 
 @media (hover: hover) {
   .material-swatch-dot:hover {
-    transform: scale(1.1);
+    transform: scale(1.08);
     border-color: rgba(255, 250, 244, 0.5);
   }
 }
 
 .material-swatch-dot.active {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--bg-surface), 0 0 0 3.5px var(--accent);
+  border-color: var(--bg-surface);
+  outline: 1.5px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.inspector-model-meta {
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-base);
+  border: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Custom Hex & Sampled Color Row */
@@ -1428,6 +1647,7 @@ html, body, #root {
   width: 72px;
   padding: 3px 6px;
   font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
   font-size: 11px;
   background: var(--bg-input);
   border: 1px solid var(--border);
@@ -1492,6 +1712,7 @@ html, body, #root {
 
 .dim-val {
   font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
   color: var(--text-primary);
   font-size: 11px;
 }
@@ -1638,7 +1859,7 @@ html, body, #root {
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.75);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
   overflow: hidden;
 }
 
@@ -1797,8 +2018,8 @@ html, body, #root {
   transform: translateX(-50%);
   background: rgba(20, 18, 16, 0.9);
   border: 1px solid var(--border);
-  padding: 4px 14px;
-  border-radius: 100px;
+  padding: 4px 12px;
+  border-radius: var(--radius-sm);
   font-size: 10.5px;
   color: var(--text-muted);
   display: flex;
@@ -1858,15 +2079,15 @@ html, body, #root {
    PhotoWizardModal — Guided 2-Step Photo-to-3D Studio Dialog
 ───────────────────────────────────────────────────────────────────────────── */
 .pw-dialog {
-  width: min(720px, 94vw);
-  max-height: min(88vh, 760px);
+  width: min(700px, 94vw);
+  max-height: min(88vh, 740px);
   margin: auto;
   padding: 0;
   background: var(--bg-surface);
   color: var(--text-primary);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.78);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
   overflow: hidden;
 }
 
@@ -1972,7 +2193,7 @@ html, body, #root {
   background: var(--bg-base);
   border: 1px solid var(--border);
   font-size: 10px;
-  font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
 }
 
@@ -2054,7 +2275,7 @@ html, body, #root {
 
 .pw-axis-badge {
   font-size: 10px;
-  font-family: 'JetBrains Mono', monospace;
+  font-weight: 500;
   color: var(--text-muted);
   background: var(--bg-base);
   border: 1px solid var(--border);
@@ -2151,8 +2372,8 @@ html, body, #root {
 }
 
 .pw-slot-badge {
-  font-size: 10px;
-  font-family: 'JetBrains Mono', monospace;
+  font-size: 10.5px;
+  font-weight: 500;
   padding: 1px 6px;
   border-radius: 3px;
   background: var(--bg-base);
@@ -2161,8 +2382,8 @@ html, body, #root {
 }
 
 .pw-slot-badge.required {
-  border-color: rgba(229, 161, 61, 0.35);
-  color: var(--accent);
+  border-color: rgba(217, 152, 58, 0.4);
+  color: var(--text-primary);
 }
 
 .pw-slot-drop-trigger {
@@ -2237,12 +2458,12 @@ html, body, #root {
   justify-content: space-between;
   gap: 6px;
   padding: 4px 6px 4px 8px;
-  background: linear-gradient(transparent, rgba(12, 10, 9, 0.9));
+  background: rgba(20, 18, 16, 0.9);
+  border-top: 1px solid var(--border);
 }
 
 .pw-slot-filename {
-  font-size: 10.5px;
-  font-family: 'JetBrains Mono', monospace;
+  font-size: 11px;
   color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2306,6 +2527,7 @@ html, body, #root {
 .pw-progress-pct {
   font-size: 11px;
   font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
   color: var(--text-secondary);
 }
 
@@ -2415,8 +2637,8 @@ html, body, #root {
 }
 
 .pw-footer-meta {
-  font-size: 11px;
-  font-family: 'JetBrains Mono', monospace;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
 
@@ -2494,6 +2716,7 @@ html, body, #root {
 
 .sidebar-photo-count {
   font-family: 'JetBrains Mono', monospace;
+  font-variant-numeric: tabular-nums;
   font-size: 11px;
   color: var(--text-primary);
 }
@@ -2520,5 +2743,96 @@ html, body, #root {
     background: var(--bg-hover);
     border-color: rgba(229, 161, 61, 0.45);
     color: var(--accent);
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────────────────────
+   ConfirmDialog — Reusable Native Modal Confirmation
+───────────────────────────────────────────────────────────────────────────── */
+.confirm-dialog {
+  width: min(400px, 92vw);
+  margin: auto;
+  padding: 0;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
+  overflow: hidden;
+}
+
+.confirm-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.confirm-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+.confirm-dialog::backdrop {
+  background: rgba(10, 9, 8, 0.78);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.confirm-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.confirm-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.confirm-body {
+  padding: 16px 14px;
+}
+
+.confirm-description {
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.confirm-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border);
+}
+
+.confirm-btn-danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 32px;
+  padding: 6px 13px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(220, 38, 38, 0.5);
+  background: rgba(153, 27, 27, 0.45);
+  color: #fecaca;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: var(--transition);
+}
+
+@media (hover: hover) {
+  .confirm-btn-danger:hover {
+    background: rgba(185, 28, 28, 0.65);
+    border-color: rgba(248, 113, 113, 0.65);
+    color: #fff;
   }
 }

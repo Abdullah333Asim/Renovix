@@ -626,8 +626,8 @@ export function DimensionPanel() {
                   {photos.length > 0
                     ? `${Object.keys(photoSlots).map((a) => a.charAt(0).toUpperCase() + a.slice(1)).join(', ')}`
                     : jobStatus?.stage === 'ready'
-                      ? 'Last room built from photos'
-                      : 'No room photos staged'}
+                      ? 'Built from photos'
+                      : 'No photos staged'}
                 </span>
                 <span className="sidebar-photo-count">
                   {photos.length}/{MAX_PHOTOS}

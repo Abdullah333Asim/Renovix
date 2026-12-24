@@ -5,10 +5,10 @@ import type { JobStage } from '../../types/room';
 const STAGE_LABELS: Record<JobStage, string> = {
   idle:          'Idle',
   queued:        'Queued',
-  segmenting:    'Measuring geometry…',
+  segmenting:    'Analyzing photos…',
   inpainting:    'Sampling surfaces…',
-  generating_3d: 'Building 3D geometry…',
-  optimizing:    'Placing layout…',
+  generating_3d: 'Building geometry…',
+  optimizing:    'Placing furniture…',
   ready:         'Ready',
   error:         'Error',
 };
