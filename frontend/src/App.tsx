@@ -122,11 +122,27 @@ function StudioWorkspace() {
           </div>
 
           <div className="viewport-hints" aria-hidden="true">
-            <span>Orbit: Drag</span>
-            <span>·</span>
-            <span>Zoom: Scroll</span>
-            <span>·</span>
-            <span>Pan: Shift + Drag</span>
+            {selectedItem ? (
+              <>
+                <span>Drag: Move</span>
+                <span>·</span>
+                <span>Shift: Free</span>
+                <span>·</span>
+                <span>R / Q / E: Rotate</span>
+                <span>·</span>
+                <span>Del: Remove</span>
+                <span>·</span>
+                <span>Ctrl+Z: Undo</span>
+              </>
+            ) : (
+              <>
+                <span>Orbit: Drag</span>
+                <span>·</span>
+                <span>Zoom: Scroll</span>
+                <span>·</span>
+                <span>Pan: Shift + Drag</span>
+              </>
+            )}
           </div>
         </section>
 

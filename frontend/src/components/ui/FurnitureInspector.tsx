@@ -1,10 +1,11 @@
-import { useEffect, useMemo } from 'react';
+import { useMemo } from 'react';
 import { ArrowLeft, RotateCw, RotateCcw, Trash2, Check } from 'lucide-react';
 import { useRoomStore } from '../../store/roomStore';
 import {
   getTemplatesForCategory,
   MATERIAL_PRESETS,
 } from '../../catalog/furnitureCatalog';
+import { WALL_CLEARANCE_M, getRotatedHalfExtents } from '../../utils/geometry';
 
 export function FurnitureInspector() {
   const {
@@ -13,6 +14,7 @@ export function FurnitureInspector() {
     manifest,
     updateFurnitureItem,
     removeFurnitureItem,
+    pushHistorySnapshot,
     dimensions: roomDims,
   } = useRoomStore();
 
@@ -20,30 +22,6 @@ export function FurnitureInspector() {
     if (!selectedId || !manifest) return null;
     return manifest.furniture.find((f) => f.id === selectedId) || null;
   }, [selectedId, manifest]);
-
-  // Esc key deselects object and returns right dock to Catalog
-  useEffect(() => {
-    if (!selectedItem) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (document.querySelector('.fp-modal-backdrop')) return;
-
-      const active = document.activeElement as HTMLElement | null;
-      if (
-        active &&
-        (active.tagName === 'TEXTAREA' ||
-          (active.tagName === 'INPUT' &&
-            ['text', 'number', 'search'].includes((active as HTMLInputElement).type)))
-      ) {
-        active.blur();
-        return;
-      }
-
-      setSelectedId(null);
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedItem, setSelectedId]);
 
   if (!selectedItem) return null;
 
@@ -54,6 +32,7 @@ export function FurnitureInspector() {
   const activeColor = selectedItem.colorTint || selectedItem.dominantColor || '#C49E6C';
 
   const [w, h, d] = selectedItem.dimensions;
+  const rotationDeg = Math.round((((selectedItem.rotationY * 180) / Math.PI) % 360 + 360) % 360);
 
   const handleRotate = (angleDelta: number) => {
     const newRot = (selectedItem.rotationY + angleDelta) % (Math.PI * 2);
@@ -61,27 +40,31 @@ export function FurnitureInspector() {
   };
 
   const handleAlignToWall = (wall: 'back' | 'front' | 'left' | 'right') => {
-    const margin = 0.05;
+    const margin = WALL_CLEARANCE_M + 0.02;
     let newX = selectedItem.position[0];
     let newZ = selectedItem.position[2];
     let newRot = selectedItem.rotationY;
 
     if (wall === 'left') {
-      newX = -roomDims.widthM / 2 + w / 2 + margin;
       newRot = Math.PI / 2;
+      const [hx] = getRotatedHalfExtents(w, d, newRot);
+      newX = -roomDims.widthM / 2 + hx + margin;
     } else if (wall === 'right') {
-      newX = roomDims.widthM / 2 - w / 2 - margin;
       newRot = -Math.PI / 2;
+      const [hx] = getRotatedHalfExtents(w, d, newRot);
+      newX = roomDims.widthM / 2 - hx - margin;
     } else if (wall === 'front') {
-      newZ = roomDims.lengthM / 2 - d / 2 - margin;
       newRot = Math.PI;
+      const [, hz] = getRotatedHalfExtents(w, d, newRot);
+      newZ = roomDims.lengthM / 2 - hz - margin;
     } else if (wall === 'back') {
-      newZ = -roomDims.lengthM / 2 + d / 2 + margin;
       newRot = 0;
+      const [, hz] = getRotatedHalfExtents(w, d, newRot);
+      newZ = -roomDims.lengthM / 2 + hz + margin;
     }
 
     updateFurnitureItem(selectedItem.id, {
-      position: [newX, 0, newZ],
+      position: [newX, selectedItem.position[1], newZ],
       rotationY: newRot,
     });
   };
@@ -237,9 +220,14 @@ export function FurnitureInspector() {
                 max="4.00"
                 step="0.05"
                 value={w}
+                onPointerDown={pushHistorySnapshot}
                 onChange={(e) => {
                   const val = parseFloat(e.target.value);
-                  updateFurnitureItem(selectedItem.id, { dimensions: [val, h, d] });
+                  updateFurnitureItem(
+                    selectedItem.id,
+                    { dimensions: [val, h, d] },
+                    { recordHistory: false },
+                  );
                 }}
                 className="range-slider"
               />
@@ -257,9 +245,14 @@ export function FurnitureInspector() {
                 max="3.00"
                 step="0.05"
                 value={h}
+                onPointerDown={pushHistorySnapshot}
                 onChange={(e) => {
                   const val = parseFloat(e.target.value);
-                  updateFurnitureItem(selectedItem.id, { dimensions: [w, val, d] });
+                  updateFurnitureItem(
+                    selectedItem.id,
+                    { dimensions: [w, val, d] },
+                    { recordHistory: false },
+                  );
                 }}
                 className="range-slider"
               />
@@ -277,9 +270,14 @@ export function FurnitureInspector() {
                 max="4.00"
                 step="0.05"
                 value={d}
+                onPointerDown={pushHistorySnapshot}
                 onChange={(e) => {
                   const val = parseFloat(e.target.value);
-                  updateFurnitureItem(selectedItem.id, { dimensions: [w, h, val] });
+                  updateFurnitureItem(
+                    selectedItem.id,
+                    { dimensions: [w, h, val] },
+                    { recordHistory: false },
+                  );
                 }}
                 className="range-slider"
               />
@@ -291,6 +289,9 @@ export function FurnitureInspector() {
         <section className="inspector-section">
           <div className="inspector-section-header">
             <span className="inspector-section-title">Placement</span>
+            <span className="inspector-active-meta font-mono" id="inspector-rotation-deg">
+              {rotationDeg}°
+            </span>
           </div>
 
           <div className="quick-actions-row">

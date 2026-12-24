@@ -16,8 +16,7 @@ import { FloorGrid } from './FloorGrid';
 import { FurnitureItem } from './FurnitureItem';
 import { useRoomStore } from '../../store/roomStore';
 import type { RoomDimensions } from '../../types/room';
-import { clampToPolygon } from '../../utils/geometry';
-
+import { GRID_SNAP_M, clampToPolygon } from '../../utils/geometry';
 
 function Loader() {
   const { progress } = useProgress();
@@ -106,7 +105,7 @@ function SceneLighting({ dimensions }: { dimensions: RoomDimensions }) {
   const { widthM, lengthM, heightM } = dimensions;
   return (
     <>
-      <ambientLight intensity={0.4} color="#c7d2fe" />
+      <ambientLight intensity={0.45} color="#f5efe6" />
       <pointLight
         position={[0, heightM * 0.9, 0]}
         intensity={30}
@@ -121,13 +120,13 @@ function SceneLighting({ dimensions }: { dimensions: RoomDimensions }) {
       <pointLight
         position={[-widthM * 0.4, heightM * 0.7, -lengthM * 0.4]}
         intensity={8}
-        color="#a5b4fc"
+        color="#e7e5e4"
         decay={2}
         distance={heightM * 4}
       />
       <directionalLight
         position={[widthM * 0.5, heightM, lengthM * 0.5]}
-        intensity={0.6}
+        intensity={0.65}
         color="#fde68a"
       />
       <ContactShadows
@@ -136,7 +135,7 @@ function SceneLighting({ dimensions }: { dimensions: RoomDimensions }) {
         scale={Math.max(widthM, lengthM) * 1.5}
         blur={2.0}
         far={heightM}
-        color="#1e1b4b"
+        color="#1c1917"
         resolution={512}
         frames={1}
       />
@@ -153,33 +152,39 @@ function CanvasDropHandler() {
   useEffect(() => {
     const canvasEl = gl.domElement;
 
+    const projectToFloor = (e: DragEvent): [number, number] | null => {
+      const rect = canvasEl.getBoundingClientRect();
+      const mouse = new THREE.Vector2(
+        ((e.clientX - rect.left) / rect.width) * 2 - 1,
+        -((e.clientY - rect.top) / rect.height) * 2 + 1,
+      );
+      const raycaster = new THREE.Raycaster();
+      raycaster.setFromCamera(mouse, camera);
+      const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+      const intersection = new THREE.Vector3();
+      if (!raycaster.ray.intersectPlane(groundPlane, intersection)) return null;
+
+      let cx = e.shiftKey ? intersection.x : Math.round(intersection.x / GRID_SNAP_M) * GRID_SNAP_M;
+      let cz = e.shiftKey ? intersection.z : Math.round(intersection.z / GRID_SNAP_M) * GRID_SNAP_M;
+
+      const { widthM, lengthM, shapeType, polygonVertices } = dimensions;
+      if (shapeType === 'custom_polygon' && polygonVertices && polygonVertices.length >= 3) {
+        [cx, cz] = clampToPolygon([cx, cz], polygonVertices);
+      } else {
+        cx = Math.max(-widthM / 2 + 0.1, Math.min(widthM / 2 - 0.1, cx));
+        cz = Math.max(-lengthM / 2 + 0.1, Math.min(lengthM / 2 - 0.1, cz));
+      }
+      return [cx, cz];
+    };
+
     const handleDragOver = (e: DragEvent) => {
       e.preventDefault();
       if (e.dataTransfer) {
         e.dataTransfer.dropEffect = 'copy';
       }
-
-      const rect = canvasEl.getBoundingClientRect();
-      const mouse = new THREE.Vector2(
-        ((e.clientX - rect.left) / rect.width) * 2 - 1,
-        -((e.clientY - rect.top) / rect.height) * 2 + 1
-      );
-
-      const raycaster = new THREE.Raycaster();
-      raycaster.setFromCamera(mouse, camera);
-      const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-      const intersection = new THREE.Vector3();
-      if (raycaster.ray.intersectPlane(groundPlane, intersection)) {
-        const { widthM, lengthM, shapeType, polygonVertices } = dimensions;
-        let cx = intersection.x;
-        let cz = intersection.z;
-        if (shapeType === 'custom_polygon' && polygonVertices && polygonVertices.length >= 3) {
-          [cx, cz] = clampToPolygon([cx, cz], polygonVertices);
-        } else {
-          cx = Math.max(-widthM / 2 + 0.1, Math.min(widthM / 2 - 0.1, cx));
-          cz = Math.max(-lengthM / 2 + 0.1, Math.min(lengthM / 2 - 0.1, cz));
-        }
-        setDragCursor([cx, 0.02, cz]);
+      const pt = projectToFloor(e);
+      if (pt) {
+        setDragCursor([pt[0], 0.02, pt[1]]);
       }
     };
 
@@ -197,35 +202,13 @@ function CanvasDropHandler() {
 
       if (!templateId) return;
 
-      const rect = canvasEl.getBoundingClientRect();
-      const mouse = new THREE.Vector2(
-        ((e.clientX - rect.left) / rect.width) * 2 - 1,
-        -((e.clientY - rect.top) / rect.height) * 2 + 1
-      );
-
-      const raycaster = new THREE.Raycaster();
-      raycaster.setFromCamera(mouse, camera);
-
-      const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-      const intersection = new THREE.Vector3();
-      const hit = raycaster.ray.intersectPlane(groundPlane, intersection);
-
-      if (hit) {
-        const { widthM, lengthM, shapeType, polygonVertices } = dimensions;
-        let cx = intersection.x;
-        let cz = intersection.z;
-        if (shapeType === 'custom_polygon' && polygonVertices && polygonVertices.length >= 3) {
-          [cx, cz] = clampToPolygon([cx, cz], polygonVertices);
-        } else {
-          cx = Math.max(-widthM / 2 + 0.15, Math.min(widthM / 2 - 0.15, cx));
-          cz = Math.max(-lengthM / 2 + 0.15, Math.min(lengthM / 2 - 0.15, cz));
-        }
-        addFurnitureItem(templateId, [cx, 0, cz]);
+      const pt = projectToFloor(e);
+      if (pt) {
+        addFurnitureItem(templateId, [pt[0], 0, pt[1]]);
       } else {
         addFurnitureItem(templateId, [0, 0, 0]);
       }
     };
-
 
     canvasEl.addEventListener('dragover', handleDragOver);
     canvasEl.addEventListener('dragleave', handleDragLeave);
@@ -242,14 +225,13 @@ function CanvasDropHandler() {
 
   return (
     <group position={dragCursor}>
-      {/* Drop Target Indicator Ring */}
       <mesh rotation={[-Math.PI / 2, 0, 0]}>
-        <ringGeometry args={[0.25, 0.35, 32]} />
-        <meshBasicMaterial color="#f59e0b" transparent opacity={0.8} />
+        <ringGeometry args={[0.22, 0.28, 32]} />
+        <meshBasicMaterial color="#e5a13d" transparent opacity={0.85} depthWrite={false} />
       </mesh>
       <mesh rotation={[-Math.PI / 2, 0, 0]}>
-        <circleGeometry args={[0.24, 32]} />
-        <meshBasicMaterial color="#f59e0b" transparent opacity={0.2} />
+        <circleGeometry args={[0.21, 32]} />
+        <meshBasicMaterial color="#e5a13d" transparent opacity={0.16} depthWrite={false} />
       </mesh>
     </group>
   );
@@ -258,14 +240,122 @@ function CanvasDropHandler() {
 function SceneExporterBridge() {
   const { scene } = useThree();
   useEffect(() => {
-    (window as any).__renovix_three_scene = scene;
+    (window as unknown as { __renovix_three_scene?: THREE.Scene }).__renovix_three_scene = scene;
   }, [scene]);
   return null;
 }
 
-export function SceneCanvas({ canvasRef }: { canvasRef?: React.RefObject<HTMLCanvasElement | null> }) {
+/**
+ * Global keyboard shortcuts for furniture editing & undo/redo:
+ * - R / E: Rotate +15° | Shift+R / Q: Rotate -15°
+ * - Delete / Backspace: Remove selected item
+ * - Escape: Deselect item
+ * - Ctrl+Z / Cmd+Z: Undo | Ctrl+Y / Ctrl+Shift+Z / Cmd+Shift+Z: Redo
+ */
+function useStudioKeyboardShortcuts() {
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      // Yield to 2D Floorplan Editor modal when open
+      if (document.querySelector('.fp-modal-backdrop')) return;
+
+      const active = document.activeElement as HTMLElement | null;
+      const tag = active?.tagName;
+      const isTextInput =
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        (tag === 'INPUT' &&
+          ['text', 'number', 'search', 'email', 'password', 'url'].includes(
+            (active as HTMLInputElement).type,
+          ));
+
+      // Escape: blur focused text input first, otherwise deselect selected item
+      if (e.key === 'Escape') {
+        if (isTextInput && active) {
+          active.blur();
+          return;
+        }
+        const { selectedId, setSelectedId } = useRoomStore.getState();
+        if (selectedId) {
+          setSelectedId(null);
+        }
+        return;
+      }
+
+      if (isTextInput) return;
+
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+
+      // Undo / Redo (global — works even when nothing is selected)
+      if (mod && key === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          useRoomStore.getState().redo();
+        } else {
+          useRoomStore.getState().undo();
+        }
+        return;
+      }
+
+      if (mod && key === 'y') {
+        e.preventDefault();
+        useRoomStore.getState().redo();
+        return;
+      }
+
+      // Selection-only shortcuts below
+      if (mod || e.altKey) return;
+
+      const state = useRoomStore.getState();
+      const { selectedId, manifest } = state;
+      if (!selectedId || !manifest) return;
+
+      const selectedItem = manifest.furniture.find((f) => f.id === selectedId);
+      if (!selectedItem) return;
+
+      // Delete / Backspace: Remove selected item
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        state.removeFurnitureItem(selectedId);
+        return;
+      }
+
+      // Rotate +15° (R or E) / -15° (Shift+R or Q)
+      const step = Math.PI / 12; // 15°
+      const isR = key === 'r' || e.code === 'KeyR';
+      const isE = key === 'e' || e.code === 'KeyE';
+      const isQ = key === 'q' || e.code === 'KeyQ';
+
+      if ((isR && !e.shiftKey) || isE) {
+        e.preventDefault();
+        state.updateFurnitureItem(selectedId, {
+          rotationY: selectedItem.rotationY + step,
+        });
+        return;
+      }
+
+      if ((isR && e.shiftKey) || isQ) {
+        e.preventDefault();
+        state.updateFurnitureItem(selectedId, {
+          rotationY: selectedItem.rotationY - step,
+        });
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
+}
+
+export function SceneCanvas({
+  canvasRef,
+}: {
+  canvasRef?: React.RefObject<HTMLCanvasElement | null>;
+}) {
   const dimensions = useRoomStore((s) => s.dimensions);
   const manifest = useRoomStore((s) => s.manifest);
+
+  useStudioKeyboardShortcuts();
 
   return (
     <Canvas
@@ -274,17 +364,15 @@ export function SceneCanvas({ canvasRef }: { canvasRef?: React.RefObject<HTMLCan
       dpr={[1, 1.5]}
       gl={{
         powerPreference: 'high-performance',
-        antialias: false,
+        antialias: true,
         toneMapping: THREE.ACESFilmicToneMapping,
         preserveDrawingBuffer: true,
         stencil: false,
         depth: true,
       }}
       onPointerMissed={() => {
-        // Only deselect when the user genuinely clicks empty canvas space,
-        // not when they release the mouse after dragging a furniture item.
         const state = useRoomStore.getState();
-        if (!state.isDraggingGizmo) {
+        if (!state.isDraggingGizmo && performance.now() - state.lastDragEndAt > 150) {
           state.setSelectedId(null);
         }
       }}
@@ -308,7 +396,6 @@ export function SceneCanvas({ canvasRef }: { canvasRef?: React.RefObject<HTMLCan
         <CanvasDropHandler />
         <SceneExporterBridge />
 
-        {/* Render reconstructed furniture items from manifest */}
         {manifest?.furniture.map((item) => (
           <FurnitureItem key={item.id} item={item} />
         ))}

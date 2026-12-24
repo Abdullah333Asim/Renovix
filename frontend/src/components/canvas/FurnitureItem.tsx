@@ -1,18 +1,25 @@
-import { useMemo, useRef, useState, useEffect, Suspense } from 'react';
-import { useGLTF, Html } from '@react-three/drei';
+import { useMemo, useRef, useState, useEffect, useCallback, Suspense } from 'react';
+import { useGLTF } from '@react-three/drei';
+import { useThree } from '@react-three/fiber';
 import type { ThreeEvent } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { FurnitureItem as FurnitureItemType } from '../../types/room';
 import { useRoomStore } from '../../store/roomStore';
 import { ProceduralFurnitureMesh } from './ProceduralFurnitureMesh';
-import { isPointInPolygon, clampToPolygon } from '../../utils/geometry';
-
+import {
+  GRID_SNAP_M,
+  buildSolidObstacles,
+  isNonCollidingFloorItem,
+  resolveFurnitureMove,
+  type SolidObstacle,
+} from '../../utils/geometry';
 
 interface FurnitureItemProps {
   item: FurnitureItemType;
 }
 
 const API_BASE = import.meta.env.VITE_API_URL ?? 'http://localhost:8000';
+const NOOP_RAYCAST: THREE.Object3D['raycast'] = () => {};
 
 function RawGLTFModel({ item }: { item: FurnitureItemType }) {
   const glbUrl = useMemo(() => {
@@ -44,209 +51,263 @@ function RawGLTFModel({ item }: { item: FurnitureItemType }) {
   return <primitive object={clonedScene} />;
 }
 
+/**
+ * Crisp, thin amber architectural floor footprint outline for the selected object.
+ * Non-raycastable and low-profile so it never obscures small items.
+ */
+function SelectionFootprint({
+  width,
+  depth,
+  elevationOffset,
+  blocked,
+}: {
+  width: number;
+  depth: number;
+  elevationOffset: number;
+  blocked: boolean;
+}) {
+  const pad = 0.05;
+  const fw = width + pad * 2;
+  const fd = depth + pad * 2;
+  const stroke = 0.018;
+  const color = blocked ? '#ef4444' : '#e5a13d';
+  const y = -elevationOffset + 0.014;
+
+  return (
+    <group position={[0, y, 0]} name="selection-footprint">
+      {/* Subtle translucent floor fill */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.001, 0]} raycast={NOOP_RAYCAST} renderOrder={2}>
+        <planeGeometry args={[fw, fd]} />
+        <meshBasicMaterial
+          color={color}
+          transparent
+          opacity={blocked ? 0.14 : 0.07}
+          depthWrite={false}
+          side={THREE.DoubleSide}
+        />
+      </mesh>
+
+      {/* Four crisp thin perimeter strips (consistent thickness across all GPUs) */}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, fd / 2]} raycast={NOOP_RAYCAST} renderOrder={3}>
+        <planeGeometry args={[fw + stroke, stroke]} />
+        <meshBasicMaterial color={color} transparent opacity={0.95} depthWrite={false} side={THREE.DoubleSide} />
+      </mesh>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, -fd / 2]} raycast={NOOP_RAYCAST} renderOrder={3}>
+        <planeGeometry args={[fw + stroke, stroke]} />
+        <meshBasicMaterial color={color} transparent opacity={0.95} depthWrite={false} side={THREE.DoubleSide} />
+      </mesh>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[-fw / 2, 0, 0]} raycast={NOOP_RAYCAST} renderOrder={3}>
+        <planeGeometry args={[stroke, fd + stroke]} />
+        <meshBasicMaterial color={color} transparent opacity={0.95} depthWrite={false} side={THREE.DoubleSide} />
+      </mesh>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[fw / 2, 0, 0]} raycast={NOOP_RAYCAST} renderOrder={3}>
+        <planeGeometry args={[stroke, fd + stroke]} />
+        <meshBasicMaterial color={color} transparent opacity={0.95} depthWrite={false} side={THREE.DoubleSide} />
+      </mesh>
+
+      {/* Subtle front-facing orientation tick along +Z */}
+      <mesh
+        rotation={[-Math.PI / 2, 0, 0]}
+        position={[0, 0.001, fd / 2 + stroke * 1.4]}
+        raycast={NOOP_RAYCAST}
+        renderOrder={3}
+      >
+        <planeGeometry args={[Math.min(0.14, fw * 0.25), stroke * 1.1]} />
+        <meshBasicMaterial color={color} transparent opacity={0.95} depthWrite={false} side={THREE.DoubleSide} />
+      </mesh>
+    </group>
+  );
+}
+
 export function FurnitureItem({ item }: FurnitureItemProps) {
-  const {
-    selectedId, setSelectedId,
-    updateFurnitureItem, manifest, setManifest, dimensions, setIsDraggingGizmo
-  } = useRoomStore();
+  const { camera, gl } = useThree();
+  const selectedId = useRoomStore((s) => s.selectedId);
+  const setSelectedId = useRoomStore((s) => s.setSelectedId);
+  const updateFurnitureItem = useRoomStore((s) => s.updateFurnitureItem);
+  const setIsDraggingGizmo = useRoomStore((s) => s.setIsDraggingGizmo);
+  const markDragEnded = useRoomStore((s) => s.markDragEnded);
+
   const isSelected = selectedId === item.id;
-
   const groupRef = useRef<THREE.Group>(null);
-  const [isColliding, setIsColliding] = useState(false);
+  const [isBlocked, setIsBlocked] = useState(false);
 
-  // Dragging state — tracked via a ref so handlers always see current value
-  // without causing re-renders or stale-closure bugs.
+  // Latest item ref so window drag listeners always see up-to-date dimensions/rotation
+  const itemRef = useRef(item);
+  itemRef.current = item;
+
+  // Reusable math objects (zero GC allocations during 60fps drag)
+  const raycasterRef = useRef(new THREE.Raycaster());
+  const ndcRef = useRef(new THREE.Vector2());
+  const dragPlaneRef = useRef(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0));
+  const hitPointRef = useRef(new THREE.Vector3());
+
+  // Drag session refs
   const isDraggingRef = useRef(false);
-  const dragOffset = useRef({ x: 0, z: 0 });
+  const dragOffsetRef = useRef({ x: 0, z: 0 });
+  const dragStartPosRef = useRef<[number, number, number]>([0, 0, 0]);
+  const lastValidXZRef = useRef<[number, number]>([0, 0]);
+  const obstaclesRef = useRef<SolidObstacle[]>([]);
+  const nonCollidingRef = useRef(false);
+  const cleanupListenersRef = useRef<(() => void) | null>(null);
 
-  // Sync position/rotation when changed externally (not while dragging)
+  // Sync Three.js transform when changed externally (undo/redo, inspector, shortcuts)
   useEffect(() => {
     if (groupRef.current && !isDraggingRef.current) {
-      groupRef.current.position.set(...item.position);
+      groupRef.current.position.set(item.position[0], item.position[1], item.position[2]);
       groupRef.current.rotation.set(0, item.rotationY, 0);
     }
   }, [item.position, item.rotationY]);
 
-  // Keyboard shortcuts — only active while this item is selected
-  useEffect(() => {
-    if (!isSelected) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Ignore if user is typing in an input / select
-      if (
-        document.activeElement?.tagName === 'INPUT' ||
-        document.activeElement?.tagName === 'SELECT' ||
-        document.activeElement?.tagName === 'TEXTAREA'
-      ) return;
-
-      if (e.key === 'Escape') {
-        setSelectedId(null);
-      }
-      if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (manifest) {
-          setManifest({
-            ...manifest,
-            furniture: manifest.furniture.filter(f => f.id !== item.id),
-          });
-        }
-        setSelectedId(null);
-      }
-
-      // Rotation — 15° per keypress
-      if (e.key === 'a' || e.key === 'A' || e.key === 'ArrowLeft') {
-        updateFurnitureItem(item.id, { rotationY: item.rotationY - Math.PI / 12 });
-      }
-      if (e.key === 'd' || e.key === 'D' || e.key === 'ArrowRight') {
-        updateFurnitureItem(item.id, { rotationY: item.rotationY + Math.PI / 12 });
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isSelected, item.id, item.rotationY, manifest, setManifest, setSelectedId, updateFurnitureItem]);
-
-  const wireframeColor = isColliding ? '#ef4444' : '#e5a13d';
-
-  const checkCollisions = () => {
-    if (!groupRef.current || !manifest) return;
-    const box = new THREE.Box3().setFromObject(groupRef.current);
-
-    let collision = false;
-    const { widthM, lengthM, shapeType, polygonVertices } = dimensions;
-
-    if (shapeType === 'custom_polygon' && polygonVertices && polygonVertices.length >= 3) {
-      // PIP check: test the four floor corners of this item's bounding box
-      const corners: [number, number][] = [
-        [box.min.x, box.min.z],
-        [box.max.x, box.min.z],
-        [box.max.x, box.max.z],
-        [box.min.x, box.max.z],
-      ];
-      collision = corners.some(c => !isPointInPolygon(c, polygonVertices));
-    } else {
-      if (
-        box.min.x < -widthM / 2 || box.max.x > widthM / 2 ||
-        box.min.z < -lengthM / 2 || box.max.z > lengthM / 2
-      ) {
-        collision = true;
-      }
-    }
-
-    if (!collision) {
-      for (const other of manifest.furniture) {
-        if (other.id === item.id) continue;
-        const [w, h, d] = other.dimensions;
-        const [x, y, z] = other.position;
-        const mat = new THREE.Matrix4().compose(
-          new THREE.Vector3(x, y + h / 2, z),
-          new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), other.rotationY),
-          new THREE.Vector3(1, 1, 1)
-        );
-        const geom = new THREE.BoxGeometry(w, h, d);
-        geom.applyMatrix4(mat);
-        geom.computeBoundingBox();
-        const otherBox = geom.boundingBox!;
-        otherBox.expandByScalar(-0.02);
-        if (box.intersectsBox(otherBox)) {
-          collision = true;
-          break;
-        }
-      }
-    }
-
-    setIsColliding(collision);
-  };
-
-  // ── Pointer Handlers ──────────────────────────────────────────────────────
-
-  const handlePointerDown = (e: ThreeEvent<PointerEvent>) => {
-    // Always stop propagation so Canvas onPointerMissed never fires on objects
-    e.stopPropagation();
-
-    // Select this item immediately on pointer-down
-    setSelectedId(item.id);
-
-    // Begin drag
-    isDraggingRef.current = true;
-    setIsDraggingGizmo(true);
-
-    if (groupRef.current) {
-      dragOffset.current = {
-        x: groupRef.current.position.x - e.point.x,
-        z: groupRef.current.position.z - e.point.z,
-      };
-    }
-
-    // Capture pointer so mousemove events continue even if cursor leaves mesh
-    const target = e.target as unknown as HTMLElement;
-    if (target?.setPointerCapture && e.pointerId !== undefined) {
-      target.setPointerCapture(e.pointerId);
-    }
-  };
-
-  const handlePointerUp = (e: ThreeEvent<PointerEvent>) => {
+  const finishDrag = useCallback(() => {
     if (!isDraggingRef.current) return;
 
-    // Commit final position to store
-    if (groupRef.current) {
-      updateFurnitureItem(item.id, {
-        position: [
-          groupRef.current.position.x,
-          item.position[1],
-          groupRef.current.position.z,
-        ],
-      });
-    }
-
-    // Release pointer capture
-    const target = e.target as unknown as HTMLElement;
-    if (target?.releasePointerCapture && e.pointerId !== undefined) {
-      target.releasePointerCapture(e.pointerId);
-    }
+    cleanupListenersRef.current?.();
+    cleanupListenersRef.current = null;
 
     isDraggingRef.current = false;
     setIsDraggingGizmo(false);
+    setIsBlocked(false);
+    markDragEnded();
+    document.body.style.cursor = '';
 
-    // Keep selectedId set after drag so the Inspector stays open.
-    // Selection is cleared by Escape, clicking empty canvas, or returning to Catalog.
+    const curItem = itemRef.current;
+    const [fx, fz] = lastValidXZRef.current;
+    const [sx, sy, sz] = dragStartPosRef.current;
+
+    if (Math.hypot(fx - sx, fz - sz) > 0.001) {
+      updateFurnitureItem(
+        curItem.id,
+        {
+          position: [Number(fx.toFixed(3)), sy, Number(fz.toFixed(3))],
+        },
+        { recordHistory: true, skipClamp: true },
+      );
+    }
+  }, [markDragEnded, setIsDraggingGizmo, updateFurnitureItem]);
+
+  // Ensure OrbitControls and window listeners are always cleaned up on unmount
+  useEffect(() => {
+    return () => {
+      if (isDraggingRef.current) {
+        cleanupListenersRef.current?.();
+        cleanupListenersRef.current = null;
+        isDraggingRef.current = false;
+        useRoomStore.getState().setIsDraggingGizmo(false);
+        document.body.style.cursor = '';
+      }
+    };
+  }, []);
+
+  const intersectDragPlane = useCallback(
+    (clientX: number, clientY: number): THREE.Vector3 | null => {
+      const rect = gl.domElement.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return null;
+      ndcRef.current.set(
+        ((clientX - rect.left) / rect.width) * 2 - 1,
+        -((clientY - rect.top) / rect.height) * 2 + 1,
+      );
+      raycasterRef.current.setFromCamera(ndcRef.current, camera);
+      const hit = raycasterRef.current.ray.intersectPlane(dragPlaneRef.current, hitPointRef.current);
+      return hit ? hitPointRef.current : null;
+    },
+    [camera, gl],
+  );
+
+  const handlePointerDown = (e: ThreeEvent<PointerEvent>) => {
+    // Only drag on primary mouse button
+    if (e.button !== 0) return;
+    e.stopPropagation();
+
+    setSelectedId(item.id);
+
+    const store = useRoomStore.getState();
+    const curItem = itemRef.current;
+    const curX = groupRef.current ? groupRef.current.position.x : curItem.position[0];
+    const curY = curItem.position[1];
+    const curZ = groupRef.current ? groupRef.current.position.z : curItem.position[2];
+
+    dragPlaneRef.current.set(new THREE.Vector3(0, 1, 0), -curY);
+    const planeHit = intersectDragPlane(e.clientX, e.clientY);
+
+    dragOffsetRef.current = planeHit
+      ? { x: curX - planeHit.x, z: curZ - planeHit.z }
+      : { x: curX - e.point.x, z: curZ - e.point.z };
+    dragStartPosRef.current = [curX, curY, curZ];
+    lastValidXZRef.current = [curX, curZ];
+
+    const nonColliding = isNonCollidingFloorItem(curItem);
+    nonCollidingRef.current = nonColliding;
+    obstaclesRef.current = nonColliding
+      ? []
+      : buildSolidObstacles(store.manifest?.furniture ?? [], curItem.id);
+
+    isDraggingRef.current = true;
+    setIsDraggingGizmo(true);
+    document.body.style.cursor = 'grabbing';
+
+    const onWindowPointerMove = (ev: PointerEvent) => {
+      if (!isDraggingRef.current || !groupRef.current) return;
+      const hit = intersectDragPlane(ev.clientX, ev.clientY);
+      if (!hit) return;
+
+      const rawX = hit.x + dragOffsetRef.current.x;
+      const rawZ = hit.z + dragOffsetRef.current.z;
+
+      // 5 cm grid snap by default; hold Shift for free micro-positioning
+      const targetX = ev.shiftKey ? rawX : Math.round(rawX / GRID_SNAP_M) * GRID_SNAP_M;
+      const targetZ = ev.shiftKey ? rawZ : Math.round(rawZ / GRID_SNAP_M) * GRID_SNAP_M;
+
+      const latestItem = itemRef.current;
+      const roomDims = useRoomStore.getState().dimensions;
+
+      const { position: resolved, blocked } = resolveFurnitureMove(
+        lastValidXZRef.current,
+        [targetX, targetZ],
+        latestItem.dimensions[0],
+        latestItem.dimensions[2],
+        latestItem.rotationY,
+        roomDims,
+        obstaclesRef.current,
+        nonCollidingRef.current,
+      );
+
+      lastValidXZRef.current = resolved;
+      groupRef.current.position.set(resolved[0], dragStartPosRef.current[1], resolved[1]);
+      setIsBlocked(blocked);
+    };
+
+    const onWindowPointerUp = () => {
+      finishDrag();
+    };
+
+    window.addEventListener('pointermove', onWindowPointerMove);
+    window.addEventListener('pointerup', onWindowPointerUp);
+    window.addEventListener('pointercancel', onWindowPointerUp);
+    window.addEventListener('blur', onWindowPointerUp);
+
+    cleanupListenersRef.current = () => {
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      window.removeEventListener('pointerup', onWindowPointerUp);
+      window.removeEventListener('pointercancel', onWindowPointerUp);
+      window.removeEventListener('blur', onWindowPointerUp);
+    };
+  };
+
+  const handleClick = (e: ThreeEvent<MouseEvent>) => {
     e.stopPropagation();
   };
 
-  const handlePointerMove = (e: ThreeEvent<PointerEvent>) => {
-    if (!isDraggingRef.current || !groupRef.current) return;
+  const handlePointerOver = (e: ThreeEvent<PointerEvent>) => {
     e.stopPropagation();
-
-    const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-    const intersect = new THREE.Vector3();
-    e.ray.intersectPlane(plane, intersect);
-
-    if (intersect) {
-      let nx = intersect.x + dragOffset.current.x;
-      let nz = intersect.z + dragOffset.current.z;
-
-      // Clamp to polygon when a custom shape is active
-      const { shapeType, polygonVertices, widthM, lengthM } = dimensions;
-      if (shapeType === 'custom_polygon' && polygonVertices && polygonVertices.length >= 3) {
-        const [cx, cz] = clampToPolygon([nx, nz], polygonVertices);
-        nx = cx;
-        nz = cz;
-      } else {
-        // Standard rectangular bounds clamp
-        const hx = widthM / 2 - 0.1;
-        const hz = lengthM / 2 - 0.1;
-        nx = Math.max(-hx, Math.min(hx, nx));
-        nz = Math.max(-hz, Math.min(hz, nz));
-      }
-
-      groupRef.current.position.x = nx;
-      groupRef.current.position.z = nz;
-      checkCollisions();
+    if (!isDraggingRef.current) {
+      document.body.style.cursor = 'grab';
     }
   };
 
-
-  const handleClick = (e: ThreeEvent<MouseEvent>) => {
-    // Always stop propagation — prevents Canvas onPointerMissed from deselecting
-    e.stopPropagation();
-    // Selection is already set on pointerDown; nothing extra needed here
+  const handlePointerOut = () => {
+    if (!isDraggingRef.current) {
+      document.body.style.cursor = '';
+    }
   };
 
   const isTemplateMode = item.meshSource !== 'reconstruction';
@@ -254,14 +315,15 @@ export function FurnitureItem({ item }: FurnitureItemProps) {
   return (
     <group
       ref={groupRef}
+      name={`furniture-${item.id}`}
       position={item.position}
       rotation={[0, item.rotationY, 0]}
       onPointerDown={handlePointerDown}
-      onPointerUp={handlePointerUp}
-      onPointerMove={handlePointerMove}
       onClick={handleClick}
+      onPointerOver={handlePointerOver}
+      onPointerOut={handlePointerOut}
     >
-      {/* ── 3D Geometry ──────────────────────────────────── */}
+      {/* ── 3D Geometry ── */}
       {isTemplateMode ? (
         <ProceduralFurnitureMesh
           templateId={item.templateId}
@@ -288,56 +350,14 @@ export function FurnitureItem({ item }: FurnitureItemProps) {
         </Suspense>
       )}
 
-      {/* ── Selection Overlay ─────────────────────────────── */}
+      {/* ── Crisp Thin Amber Floor Footprint Outline ── */}
       {isSelected && (
-        <>
-          <mesh position={[0, item.dimensions[1] / 2, 0]}>
-            <boxGeometry
-              args={[
-                item.dimensions[0] * 1.05,
-                item.dimensions[1] * 1.05,
-                item.dimensions[2] * 1.05,
-              ]}
-            />
-            <meshBasicMaterial color={wireframeColor} wireframe transparent opacity={0.6} />
-          </mesh>
-          <Html position={[0, item.dimensions[1] + 0.2, 0]} center zIndexRange={[100, 0]}>
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-              <div
-                style={{
-                  background: isColliding ? 'rgba(127,29,29,0.9)' : 'rgba(25,23,21,0.94)',
-                  border: `1px solid ${wireframeColor}`,
-                  borderRadius: 5,
-                  padding: '3px 9px',
-                  color: isColliding ? '#fca5a5' : '#ece8e2',
-                  fontSize: 11,
-                  fontWeight: 500,
-                  letterSpacing: '0.04em',
-                  whiteSpace: 'nowrap',
-                  pointerEvents: 'none',
-                }}
-              >
-                {item.label.toUpperCase()} {isColliding && '· Collision'}
-              </div>
-              <div
-                style={{
-                  marginTop: '4px',
-                  background: 'rgba(20,18,16,0.85)',
-                  padding: '2px 7px',
-                  borderRadius: '4px',
-                  fontSize: '9.5px',
-                  fontWeight: 500,
-                  color: '#a8a29e',
-                  whiteSpace: 'nowrap',
-                  pointerEvents: 'none',
-                  border: '1px solid #2c2824',
-                }}
-              >
-                Drag to Move · A/D to Rotate
-              </div>
-            </div>
-          </Html>
-        </>
+        <SelectionFootprint
+          width={item.dimensions[0]}
+          depth={item.dimensions[2]}
+          elevationOffset={item.position[1]}
+          blocked={isBlocked}
+        />
       )}
     </group>
   );
