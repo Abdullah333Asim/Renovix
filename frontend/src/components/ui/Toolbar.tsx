@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Loader2, RotateCcw } from 'lucide-react';
-import { GLTFExporter } from 'three-stdlib';
+import * as THREE from 'three';
+import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { useRoomStore } from '../../store/roomStore';
 import { generateRoom } from '../../lib/api';
 import { Logo } from './Logo';
@@ -49,33 +50,43 @@ export function Toolbar({ canvasRef }: ToolbarProps) {
     link.click();
   };
 
-  const handleExportGLTF = () => {
-    const scene = (window as unknown as { __renovix_three_scene?: Parameters<GLTFExporter['parse']>[0] }).__renovix_three_scene;
+  const handleExportGLTF = async () => {
+    const scene = (window as unknown as { __renovix_three_scene?: THREE.Scene }).__renovix_three_scene;
     if (!scene) {
       alert('3D scene is not ready for export yet.');
       return;
     }
+    // Export only the room shell and furniture groups (excluding ContactShadows RenderTarget & helper grids)
+    const exportTargets: THREE.Object3D[] = [];
+    const roomShell = scene.getObjectByName('room-shell');
+    if (roomShell) exportTargets.push(roomShell);
+    scene.children.forEach((child) => {
+      if (child.name.startsWith('furniture-')) {
+        exportTargets.push(child);
+      }
+    });
+
     setExporting(true);
-    const exporter = new GLTFExporter();
-    exporter.parse(
-      scene,
-      (gltf) => {
-        setExporting(false);
-        const output = JSON.stringify(gltf, null, 2);
-        const blob = new Blob([output], { type: 'application/json' });
-        const link = document.createElement('a');
-        link.href = URL.createObjectURL(blob);
-        link.download = `renovix-room-${manifest?.jobId || Date.now()}.gltf`;
-        link.click();
-        URL.revokeObjectURL(link.href);
-      },
-      (error) => {
-        setExporting(false);
-        console.error('[GLTFExporter] Failed:', error);
-        alert('Failed to export 3D scene.');
-      },
-      { binary: false }
-    );
+    try {
+      const exporter = new GLTFExporter();
+      const gltf = await exporter.parseAsync(
+        exportTargets.length > 0 ? exportTargets : scene,
+        { binary: false },
+      );
+      const output = JSON.stringify(gltf, null, 2);
+      const blob = new Blob([output], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `renovix-room-${manifest?.jobId || Date.now()}.gltf`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      console.error('[GLTFExporter] Failed:', error);
+      alert('Failed to export 3D scene.');
+    } finally {
+      setExporting(false);
+    }
   };
 
   return (

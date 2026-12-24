@@ -5,6 +5,17 @@ import type { RoomDimensions } from '../../types/room';
 import { useRoomStore } from '../../store/roomStore';
 import { getRoomWallSegments, isPointInPolygon } from '../../utils/geometry';
 import { clearWallCutawayStates, setWallCutawayState } from '../../utils/wallCutawayState';
+import {
+  getFloorTextures,
+  getWallTextures,
+  getWoodTextures,
+  updateFloorTextureRepeat,
+} from '../../utils/proceduralTextures';
+import {
+  applyBoxUVs,
+  createBaseboardProfileGeometry,
+  disposeGeometries,
+} from '../../utils/furnitureGeometries';
 
 interface RoomShellProps {
   dimensions: RoomDimensions;
@@ -34,6 +45,11 @@ export function RoomShell({ dimensions }: RoomShellProps) {
   // Unified wall segments shared with wall-mounted item placement & dragging
   const wallSegments = useMemo(() => getRoomWallSegments(dimensions), [dimensions]);
 
+  // Cached procedural PBR textures (shared singleton CanvasTextures)
+  const floorTextures = useMemo(() => getFloorTextures(), []);
+  const wallTextures = useMemo(() => getWallTextures(), []);
+  const woodTextures = useMemo(() => getWoodTextures(), []);
+
   useEffect(() => {
     wallMeshRefs.current = wallMeshRefs.current.slice(0, wallSegments.length);
     baseboardMeshRefs.current = baseboardMeshRefs.current.slice(0, wallSegments.length);
@@ -46,8 +62,8 @@ export function RoomShell({ dimensions }: RoomShellProps) {
     };
   }, []);
 
-  // Custom Floor Shape
-  const customFloorShape = useMemo(() => {
+  // Custom Floor Shape + Normalized [0..1] UVs so dynamic RepeatWrapping scales identically to Box rooms
+  const customFloorData = useMemo(() => {
     if (!polygonVertices || polygonVertices.length < 3) return null;
     const shape = new THREE.Shape();
     shape.moveTo(polygonVertices[0][0], -polygonVertices[0][1]);
@@ -55,8 +71,53 @@ export function RoomShell({ dimensions }: RoomShellProps) {
       shape.lineTo(polygonVertices[i][0], -polygonVertices[i][1]);
     }
     shape.closePath();
-    return shape;
-  }, [polygonVertices]);
+
+    const geom = new THREE.ShapeGeometry(shape);
+    geom.computeBoundingBox();
+    const bb = geom.boundingBox;
+    const minX = bb ? bb.min.x : -W / 2;
+    const minY = bb ? bb.min.y : -L / 2;
+    const spanX = bb ? Math.max(0.1, bb.max.x - bb.min.x) : W;
+    const spanY = bb ? Math.max(0.1, bb.max.y - bb.min.y) : L;
+
+    const pos = geom.attributes.position;
+    const uvs = new Float32Array(pos.count * 2);
+    for (let i = 0; i < pos.count; i++) {
+      uvs[i * 2] = (pos.getX(i) - minX) / spanX;
+      uvs[i * 2 + 1] = (pos.getY(i) - minY) / spanY;
+    }
+    geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+
+    return { shape, geom, spanX, spanY };
+  }, [polygonVertices, W, L]);
+
+  useEffect(() => {
+    return () => {
+      customFloorData?.geom.dispose();
+    };
+  }, [customFloorData]);
+
+  // Scale floor RepeatWrapping dynamically with room width & length (Box & Custom Polygon)
+  useEffect(() => {
+    const spanX = isCustom && customFloorData ? customFloorData.spanX : W;
+    const spanZ = isCustom && customFloorData ? customFloorData.spanY : L;
+    updateFloorTextureRepeat(floorTextures, spanX, spanZ);
+  }, [floorTextures, isCustom, customFloorData, W, L]);
+
+  // Memoized metric-UV wall geometries & architectural molded baseboard profiles
+  const wallGeometries = useMemo(() => {
+    return wallSegments.map((seg) => {
+      const box = new THREE.BoxGeometry(seg.length, H, WALL_THICKNESS);
+      return applyBoxUVs(box, 1.6, false);
+    });
+  }, [wallSegments, H]);
+
+  const baseboardGeometries = useMemo(() => {
+    return wallSegments.map((seg) => createBaseboardProfileGeometry(seg.length, 0.105, 0.018));
+  }, [wallSegments]);
+
+  useEffect(() => () => disposeGeometries(wallGeometries), [wallGeometries]);
+  useEffect(() => () => disposeGeometries(baseboardGeometries), [baseboardGeometries]);
 
   // Edges geometry for rectangular room outline
   const boxEdgesGeometry = useMemo(() => {
@@ -238,7 +299,15 @@ export function RoomShell({ dimensions }: RoomShellProps) {
         >
           <mesh position={[widthM / 2, heightM / 2, 0]} castShadow receiveShadow userData={{ baseOpacity: 1.0 }}>
             <boxGeometry args={[widthM, heightM, 0.04]} />
-            <meshStandardMaterial color="#5c4033" roughness={0.8} />
+            <meshStandardMaterial
+              color="#5c4033"
+              map={woodTextures?.map ?? null}
+              bumpMap={woodTextures?.bumpMap ?? null}
+              bumpScale={0.005}
+              roughnessMap={woodTextures?.roughnessMap ?? null}
+              roughness={0.74}
+              metalness={0.04}
+            />
           </mesh>
           <mesh position={[widthM - 0.08, heightM / 2, 0.03]} userData={{ baseOpacity: 1.0 }}>
             <sphereGeometry args={[0.03, 16, 16]} />
@@ -304,7 +373,15 @@ export function RoomShell({ dimensions }: RoomShellProps) {
         >
           <mesh position={[safeWidth / 2, heightM / 2, 0]} castShadow receiveShadow userData={{ baseOpacity: 1.0 }}>
             <boxGeometry args={[safeWidth, heightM, 0.04]} />
-            <meshStandardMaterial color="#5c4033" roughness={0.8} />
+            <meshStandardMaterial
+              color="#5c4033"
+              map={woodTextures?.map ?? null}
+              bumpMap={woodTextures?.bumpMap ?? null}
+              bumpScale={0.005}
+              roughnessMap={woodTextures?.roughnessMap ?? null}
+              roughness={0.74}
+              metalness={0.04}
+            />
           </mesh>
           <mesh position={[safeWidth - 0.08, heightM / 2, 0.03]} userData={{ baseOpacity: 1.0 }}>
             <sphereGeometry args={[0.03, 16, 16]} />
@@ -329,15 +406,23 @@ export function RoomShell({ dimensions }: RoomShellProps) {
 
   return (
     <group name="room-shell">
-      {/* ── Floor Mesh ── */}
-      {isCustom && customFloorShape ? (
-        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]} receiveShadow>
-          <shapeGeometry args={[customFloorShape]} />
+      {/* ── Floor Mesh (Dynamic RepeatWrapping PBR Plank Texture) ── */}
+      {isCustom && customFloorData ? (
+        <mesh
+          rotation={[-Math.PI / 2, 0, 0]}
+          position={[0, 0, 0]}
+          geometry={customFloorData.geom}
+          receiveShadow
+        >
           <meshStandardMaterial
             color={floorColor}
-            roughness={0.55}
-            metalness={0.15}
-            envMapIntensity={0.6}
+            map={floorTextures?.map ?? null}
+            bumpMap={floorTextures?.bumpMap ?? null}
+            bumpScale={0.006}
+            roughnessMap={floorTextures?.roughnessMap ?? null}
+            roughness={0.62}
+            metalness={0.04}
+            envMapIntensity={0.55}
             side={THREE.DoubleSide}
           />
         </mesh>
@@ -346,18 +431,22 @@ export function RoomShell({ dimensions }: RoomShellProps) {
           <planeGeometry args={[W, L]} />
           <meshStandardMaterial
             color={floorColor}
-            roughness={0.55}
-            metalness={0.15}
-            envMapIntensity={0.6}
+            map={floorTextures?.map ?? null}
+            bumpMap={floorTextures?.bumpMap ?? null}
+            bumpScale={0.006}
+            roughnessMap={floorTextures?.roughnessMap ?? null}
+            roughness={0.62}
+            metalness={0.04}
+            envMapIntensity={0.55}
             side={THREE.DoubleSide}
           />
         </mesh>
       )}
 
       {/* ── Ceiling (subtle click-through preview) ── */}
-      {isCustom && customFloorShape ? (
+      {isCustom && customFloorData ? (
         <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, H, 0]} raycast={NOOP_RAYCAST}>
-          <shapeGeometry args={[customFloorShape]} />
+          <shapeGeometry args={[customFloorData.shape]} />
           <meshStandardMaterial
             color={wallColor}
             side={THREE.DoubleSide}
@@ -381,7 +470,7 @@ export function RoomShell({ dimensions }: RoomShellProps) {
         </mesh>
       )}
 
-      {/* ── Dynamic Cutaway Walls & Baseboards ── */}
+      {/* ── Dynamic Cutaway Walls (Matte Plaster) & Architectural Profile Baseboards ── */}
       {wallSegments.map((seg, i) => (
         <group key={seg.key} name={`wall-group-${seg.key}`}>
           <mesh
@@ -395,14 +484,18 @@ export function RoomShell({ dimensions }: RoomShellProps) {
               seg.midZ + seg.nz * (WALL_THICKNESS / 2),
             ]}
             rotation={[0, seg.rotY, 0]}
+            geometry={wallGeometries[i]}
             receiveShadow
             castShadow
           >
-            <boxGeometry args={[seg.length, H, WALL_THICKNESS]} />
             <meshStandardMaterial
               color={wallColor}
-              roughness={0.88}
-              metalness={0.02}
+              bumpMap={wallTextures?.bumpMap ?? null}
+              bumpScale={0.0022}
+              roughnessMap={wallTextures?.roughnessMap ?? null}
+              roughness={0.92}
+              metalness={0.0}
+              envMapIntensity={0.28}
               side={THREE.DoubleSide}
             />
           </mesh>
@@ -412,16 +505,18 @@ export function RoomShell({ dimensions }: RoomShellProps) {
               baseboardMeshRefs.current[i] = el;
             }}
             name={`baseboard-${seg.key}`}
-            position={[
-              seg.midX - seg.nx * 0.01,
-              0.05,
-              seg.midZ - seg.nz * 0.01,
-            ]}
-            rotation={[0, seg.rotY, 0]}
+            position={[seg.midX, 0, seg.midZ]}
+            rotation={[0, seg.mountRotY, 0]}
+            geometry={baseboardGeometries[i]}
             receiveShadow
           >
-            <boxGeometry args={[seg.length, 0.1, 0.018]} />
-            <meshStandardMaterial color="#FAF9F6" roughness={0.7} metalness={0.05} />
+            <meshStandardMaterial
+              color="#F6F3EC"
+              roughnessMap={wallTextures?.roughnessMap ?? null}
+              roughness={0.44}
+              metalness={0.03}
+              envMapIntensity={0.45}
+            />
           </mesh>
         </group>
       ))}

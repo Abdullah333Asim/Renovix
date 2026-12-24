@@ -1,11 +1,10 @@
-import { Suspense, useEffect, useState, useRef } from 'react';
+import { Suspense, useEffect, useMemo, useState, useRef } from 'react';
 import { Canvas, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import {
   OrbitControls,
   Environment,
   ContactShadows,
-  BakeShadows,
   Preload,
   Html,
   useProgress,
@@ -110,43 +109,80 @@ function CameraRig({ dimensions }: { dimensions: RoomDimensions }) {
   );
 }
 
-function SceneLighting({ dimensions }: { dimensions: RoomDimensions }) {
+function SceneLighting({
+  dimensions,
+  layoutSignature,
+}: {
+  dimensions: RoomDimensions;
+  layoutSignature: string;
+}) {
   const { widthM, lengthM, heightM } = dimensions;
+  const keyLightRef = useRef<THREE.DirectionalLight>(null);
+
+  const maxSpan = Math.max(widthM, lengthM, heightM);
+  const shadowFrustum = Math.max(3.2, maxSpan * 0.85 + 0.9);
+  const shadowFar = maxSpan * 4 + 8;
+
+  // Keep directional shadow camera frustum tightly fitted whenever room resizes
+  useEffect(() => {
+    const light = keyLightRef.current;
+    if (!light) return;
+    const cam = light.shadow.camera;
+    cam.left = -shadowFrustum;
+    cam.right = shadowFrustum;
+    cam.top = shadowFrustum;
+    cam.bottom = -shadowFrustum;
+    cam.near = 0.5;
+    cam.far = shadowFar;
+    cam.updateProjectionMatrix();
+    light.shadow.needsUpdate = true;
+  }, [shadowFrustum, shadowFar, widthM, lengthM, heightM]);
+
   return (
     <>
-      <ambientLight intensity={0.45} color="#f5efe6" />
-      <pointLight
-        position={[0, heightM * 0.9, 0]}
-        intensity={30}
-        color="#fff5e0"
-        castShadow
-        shadow-mapSize={[512, 512]}
-        shadow-bias={-0.001}
-        shadow-radius={6}
-        decay={2}
-        distance={heightM * 3}
-      />
-      <pointLight
-        position={[-widthM * 0.4, heightM * 0.7, -lengthM * 0.4]}
-        intensity={8}
-        color="#e7e5e4"
-        decay={2}
-        distance={heightM * 4}
-      />
+      {/* Soft warm architectural hemisphere fill */}
+      <hemisphereLight args={['#fffcf5', '#2c2825', 0.85]} />
+
+      {/* Subtle warm ambient bounce to prevent harsh black creases */}
+      <ambientLight intensity={0.18} color="#fff9f0" />
+
+      {/* Single soft-shadow directional studio key light with tight room frustum */}
       <directionalLight
-        position={[widthM * 0.5, heightM, lengthM * 0.5]}
-        intensity={0.65}
-        color="#fde68a"
+        ref={keyLightRef}
+        position={[widthM * 0.85 + 1.8, heightM * 1.9 + 1.5, lengthM * 0.75 + 1.6]}
+        intensity={1.55}
+        color="#fff8ec"
+        castShadow
+        shadow-mapSize={[2048, 2048]}
+        shadow-camera-left={-shadowFrustum}
+        shadow-camera-right={shadowFrustum}
+        shadow-camera-top={shadowFrustum}
+        shadow-camera-bottom={-shadowFrustum}
+        shadow-camera-near={0.5}
+        shadow-camera-far={shadowFar}
+        shadow-bias={-0.00035}
+        shadow-normalBias={0.025}
+        shadow-radius={3}
       />
+
+      {/* Subtle opposite fill light (shadowless) for crisp bevel/cushion separation */}
+      <directionalLight
+        position={[-widthM - 1.5, heightM * 1.15, -lengthM - 1.2]}
+        intensity={0.32}
+        color="#e9eff8"
+      />
+
+      {/* Low-cost baked floor ambient grounding (re-bakes 1 frame on layout commit, 0 cost during orbit/drag) */}
       <ContactShadows
-        position={[0, 0.002, 0]}
-        opacity={0.35}
-        scale={Math.max(widthM, lengthM) * 1.5}
-        blur={2.0}
-        far={heightM}
-        color="#1c1917"
-        resolution={512}
+        position={[0, 0.0018, 0]}
+        opacity={0.34}
+        scale={Math.max(widthM, lengthM) * 1.38}
+        blur={2.2}
+        far={0.95}
+        color="#1f1a16"
+        resolution={256}
         frames={1}
+        name={`contact-shadows-${layoutSignature.length}`}
       />
     </>
   );
@@ -413,6 +449,18 @@ export function SceneCanvas({
 
   useStudioKeyboardShortcuts();
 
+  // Lightweight layout signature so ContactShadows (frames={1}) rebakes cleanly
+  // after furniture commits/resizes without running per-frame during 60fps orbit/drag
+  const layoutSignature = useMemo(() => {
+    const items = manifest?.furniture ?? [];
+    return items
+      .map(
+        (f) =>
+          `${f.id}:${f.position[0].toFixed(2)},${f.position[1].toFixed(2)},${f.position[2].toFixed(2)}:${f.rotationY.toFixed(2)}:${f.dimensions[0].toFixed(2)},${f.dimensions[2].toFixed(2)}`,
+      )
+      .join('|');
+  }, [manifest?.furniture]);
+
   return (
     <Canvas
       ref={canvasRef}
@@ -422,6 +470,7 @@ export function SceneCanvas({
         powerPreference: 'high-performance',
         antialias: true,
         toneMapping: THREE.ACESFilmicToneMapping,
+        toneMappingExposure: 1.05,
         preserveDrawingBuffer: true,
         stencil: false,
         depth: true,
@@ -444,9 +493,9 @@ export function SceneCanvas({
       }}
       style={{ background: 'transparent' }}
     >
-      <Environment preset="apartment" background={false} />
+      <Environment preset="apartment" background={false} environmentIntensity={0.45} />
       <Suspense fallback={<Loader />}>
-        <SceneLighting dimensions={dimensions} />
+        <SceneLighting dimensions={dimensions} layoutSignature={layoutSignature} />
         <RoomShell dimensions={dimensions} />
         <FloorGrid widthM={dimensions.widthM} lengthM={dimensions.lengthM} />
         <CanvasDropHandler />
@@ -456,7 +505,6 @@ export function SceneCanvas({
           <FurnitureItem key={item.id} item={item} />
         ))}
 
-        <BakeShadows />
         <Preload all />
       </Suspense>
       <CameraRig dimensions={dimensions} />
