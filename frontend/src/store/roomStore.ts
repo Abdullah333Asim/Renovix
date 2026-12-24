@@ -39,6 +39,23 @@ import {
 
 const MAX_HISTORY = 50;
 
+interface SceneHistorySnapshot {
+  furniture: FurnitureItem[];
+  dimensions?: RoomDimensions;
+  wallColor?: string;
+  floorColor?: string;
+}
+
+function cloneDimensions(d: RoomDimensions): RoomDimensions {
+  return {
+    ...d,
+    polygonVertices: d.polygonVertices
+      ? d.polygonVertices.map(([x, z]) => [x, z] as [number, number])
+      : undefined,
+    door: d.door ? { ...d.door } : undefined,
+  };
+}
+
 function cloneFurniture(items: FurnitureItem[]): FurnitureItem[] {
   return items.map((f) => ({
     ...f,
@@ -47,8 +64,22 @@ function cloneFurniture(items: FurnitureItem[]): FurnitureItem[] {
   }));
 }
 
-function pushPast(past: FurnitureItem[][], snapshot: FurnitureItem[]): FurnitureItem[][] {
-  const next = [...past, cloneFurniture(snapshot)];
+function pushPast(
+  past: SceneHistorySnapshot[],
+  snapshot: FurnitureItem[],
+  roomState?: { dimensions: RoomDimensions; wallColor: string; floorColor: string },
+): SceneHistorySnapshot[] {
+  const entry: SceneHistorySnapshot = {
+    furniture: cloneFurniture(snapshot),
+    ...(roomState
+      ? {
+          dimensions: cloneDimensions(roomState.dimensions),
+          wallColor: roomState.wallColor,
+          floorColor: roomState.floorColor,
+        }
+      : {}),
+  };
+  const next = [...past, entry];
   return next.length > MAX_HISTORY ? next.slice(next.length - MAX_HISTORY) : next;
 }
 
@@ -184,6 +215,19 @@ interface AddFurnitureOptions {
   parentId?: string | null;
 }
 
+export type DirectionalPhotoAngle = 'back' | 'left' | 'right' | 'front';
+export type PhotoSlotMap = Partial<Record<DirectionalPhotoAngle, File>>;
+const SLOT_ORDER: readonly DirectionalPhotoAngle[] = ['back', 'left', 'right', 'front'];
+
+interface LoadGeneratedSceneOptions {
+  detectDoor?: boolean;
+}
+
+interface ActiveJobOptions {
+  detectDoor: boolean;
+  estimateDimensions: boolean;
+}
+
 interface RoomStore {
   unit: MeasurementUnit;
   setUnit: (u: MeasurementUnit) => void;
@@ -200,12 +244,20 @@ interface RoomStore {
   setCameraMode: (mode: '3d' | 'top_down' | 'walkthrough') => void;
   photos: File[];
   setPhotos: (files: File[]) => void;
+  photoSlots: PhotoSlotMap;
+  setPhotoSlot: (angle: DirectionalPhotoAngle, file: File | null) => void;
+  clearPhotoSlots: () => void;
+  photoWizardOpen: boolean;
+  setPhotoWizardOpen: (open: boolean) => void;
+  activeJobOptions: ActiveJobOptions;
+  setActiveJobOptions: (opts: Partial<ActiveJobOptions>) => void;
   jobStatus: JobStatus | null;
   setJobStatus: (s: JobStatus | null) => void;
   detections: DetectionReviewItem[];
   setDetections: (items: DetectionReviewItem[]) => void;
   manifest: SceneManifest | null;
   setManifest: (m: SceneManifest | null) => void;
+  loadGeneratedScene: (manifest: SceneManifest, options?: LoadGeneratedSceneOptions) => void;
   selectedId: string | null;
   setSelectedId: (id: string | null) => void;
   isDraggingGizmo: boolean;
@@ -214,8 +266,8 @@ interface RoomStore {
   setHoveredStackParentId: (id: string | null) => void;
   lastDragEndAt: number;
   markDragEnded: () => void;
-  historyPast: FurnitureItem[][];
-  historyFuture: FurnitureItem[][];
+  historyPast: SceneHistorySnapshot[];
+  historyFuture: SceneHistorySnapshot[];
   pushHistorySnapshot: () => void;
   undo: () => void;
   redo: () => void;
@@ -379,6 +431,28 @@ export const useRoomStore = create<RoomStore>()(
         })),
       photos: [],
       setPhotos: (files) => set({ photos: files }),
+      photoSlots: {},
+      setPhotoSlot: (angle, file) =>
+        set((s) => {
+          const nextSlots: PhotoSlotMap = { ...s.photoSlots };
+          if (file) {
+            nextSlots[angle] = file;
+          } else {
+            delete nextSlots[angle];
+          }
+          const ordered = SLOT_ORDER.map((a) => nextSlots[a]).filter(
+            (f): f is File => Boolean(f),
+          );
+          return { photoSlots: nextSlots, photos: ordered };
+        }),
+      clearPhotoSlots: () => set({ photoSlots: {}, photos: [] }),
+      photoWizardOpen: false,
+      setPhotoWizardOpen: (open) => set({ photoWizardOpen: open }),
+      activeJobOptions: { detectDoor: true, estimateDimensions: false },
+      setActiveJobOptions: (opts) =>
+        set((s) => ({
+          activeJobOptions: { ...s.activeJobOptions, ...opts },
+        })),
       jobStatus: null,
       setJobStatus: (s) => set({ jobStatus: s }),
       detections: [],
@@ -399,6 +473,140 @@ export const useRoomStore = create<RoomStore>()(
               wallColor: wc,
               floorColor: fc,
             },
+          };
+        }),
+      loadGeneratedScene: (incoming, options) =>
+        set((s) => {
+          const detectDoor = options?.detectDoor ?? true;
+          const priorFurniture = s.manifest?.furniture ?? [];
+          const nextPast = pushPast(s.historyPast, priorFurniture, {
+            dimensions: s.dimensions,
+            wallColor: s.wallColor,
+            floorColor: s.floorColor,
+          });
+
+          const widthM =
+            Number.isFinite(incoming.roomDimensions.widthM) && incoming.roomDimensions.widthM > 0
+              ? incoming.roomDimensions.widthM
+              : s.dimensions.widthM;
+          const lengthM =
+            Number.isFinite(incoming.roomDimensions.lengthM) && incoming.roomDimensions.lengthM > 0
+              ? incoming.roomDimensions.lengthM
+              : s.dimensions.lengthM;
+          const heightM =
+            Number.isFinite(incoming.roomDimensions.heightM) && incoming.roomDimensions.heightM > 0
+              ? incoming.roomDimensions.heightM
+              : s.dimensions.heightM;
+
+          const nextWallColor = incoming.roomDimensions.wallColor || s.wallColor || '#e8e2d9';
+          const nextFloorColor = incoming.roomDimensions.floorColor || s.floorColor || '#c8bfb0';
+
+          // Resolve door: use backend-detected door when detectDoor is true, else preserve user's door
+          let nextDoor: DoorConfig | undefined;
+          if (detectDoor && incoming.roomDimensions.door) {
+            const d = incoming.roomDimensions.door;
+            nextDoor = {
+              wall: d.wall || 'front',
+              position: Number.isFinite(d.position) ? d.position : 0,
+              widthM: Number.isFinite(d.widthM) && d.widthM > 0 ? d.widthM : 0.9,
+              heightM: Number.isFinite(d.heightM) && d.heightM > 0 ? d.heightM : 2.1,
+              swing: d.swing === 'outward' ? 'outward' : 'inward',
+              segmentIndex: 0,
+            };
+          } else if (s.dimensions.door) {
+            const prev = s.dimensions.door;
+            const span = prev.wall === 'front' || prev.wall === 'back' ? widthM : lengthM;
+            const maxOff = Math.max(0, span / 2 - prev.widthM / 2 - 0.08);
+            nextDoor = {
+              ...prev,
+              position: Number(Math.max(-maxOff, Math.min(maxOff, prev.position)).toFixed(2)),
+              segmentIndex: 0,
+            };
+          } else {
+            nextDoor = {
+              wall: 'front',
+              position: 0,
+              widthM: 0.9,
+              heightM: 2.1,
+              swing: 'inward',
+              segmentIndex: 0,
+            };
+          }
+
+          // 1. Reset to standard rectangular box mode with hydrated dimensions, colors & door
+          const nextDimensions: RoomDimensions = {
+            widthM,
+            lengthM,
+            heightM,
+            shapeType: 'rectangle',
+            polygonVertices: undefined,
+            wallColor: nextWallColor,
+            floorColor: nextFloorColor,
+            door: nextDoor,
+          };
+
+          // 2. Map every generated furniture item preserving Phase 3 & 5A metadata
+          const mappedFurniture: FurnitureItem[] = incoming.furniture.map((item) => {
+            const tpl = item.templateId ? getTemplateById(item.templateId) : undefined;
+            const meta = resolveItemPlacementMeta(item);
+            const placementType = item.placementType ?? meta.placementType;
+            const defaultPreset = tpl?.compatiblePresets?.[0] ?? 'Oak Wood';
+            const preset = item.materialPreset || defaultPreset;
+            const colorTint =
+              item.colorTint ||
+              item.dominantColor ||
+              MATERIAL_PRESETS[preset]?.color ||
+              '#C49E6C';
+
+            return {
+              id: item.id,
+              label: item.label || tpl?.name || 'Furniture',
+              glbUrl: item.glbUrl || '',
+              dimensions: [
+                item.dimensions[0],
+                item.dimensions[1],
+                item.dimensions[2],
+              ] as [number, number, number],
+              position: [
+                item.position[0],
+                item.position[1],
+                item.position[2],
+              ] as [number, number, number],
+              rotationY: Number.isFinite(item.rotationY) ? item.rotationY : 0,
+              dominantColor: item.dominantColor || colorTint,
+              materialType: item.materialType || MATERIAL_PRESETS[preset]?.category,
+              templateId: item.templateId ?? tpl?.id,
+              colorTint,
+              materialPreset: preset,
+              meshSource: item.meshSource === 'reconstruction' ? 'reconstruction' : 'template',
+              placement: placementType === 'wall' ? 'wall' : 'floor',
+              placementType,
+              isRug: item.isRug ?? tpl?.isRug,
+              supportsStacking: item.supportsStacking ?? tpl?.supportsStacking,
+              parentId: item.parentId ?? null,
+              attachedWall: placementType === 'wall' ? item.attachedWall : undefined,
+            };
+          });
+
+          // 3. Synchronize wall fixtures, stacked children & floor items with Phase 2/3 physics
+          const reclampedFurniture = reclampFurnitureToRoom(mappedFurniture, nextDimensions);
+
+          const hydratedManifest: SceneManifest = {
+            jobId: incoming.jobId,
+            roomDimensions: nextDimensions,
+            textures: incoming.textures ?? {},
+            furniture: reclampedFurniture,
+          };
+
+          return {
+            historyPast: nextPast,
+            historyFuture: [],
+            dimensions: nextDimensions,
+            wallColor: nextWallColor,
+            floorColor: nextFloorColor,
+            manifest: hydratedManifest,
+            selectedId: null,
+            hoveredStackParentId: null,
           };
         }),
       selectedId: null,
@@ -422,19 +630,33 @@ export const useRoomStore = create<RoomStore>()(
           const previous = s.historyPast[s.historyPast.length - 1];
           const nextPast = s.historyPast.slice(0, -1);
           const currentFurniture = s.manifest?.furniture ?? [];
-          const nextFuture = [cloneFurniture(currentFurniture), ...s.historyFuture].slice(
-            0,
-            MAX_HISTORY,
-          );
+          const hasRoomSnapshot = previous.dimensions !== undefined;
+          const currentSnap: SceneHistorySnapshot = {
+            furniture: cloneFurniture(currentFurniture),
+            ...(hasRoomSnapshot
+              ? {
+                  dimensions: cloneDimensions(s.dimensions),
+                  wallColor: s.wallColor,
+                  floorColor: s.floorColor,
+                }
+              : {}),
+          };
+          const nextFuture = [currentSnap, ...s.historyFuture].slice(0, MAX_HISTORY);
+
+          const nextDimensions = previous.dimensions
+            ? cloneDimensions(previous.dimensions)
+            : s.dimensions;
+          const nextWallColor = previous.wallColor ?? s.wallColor;
+          const nextFloorColor = previous.floorColor ?? s.floorColor;
 
           const baseManifest = s.manifest || {
             jobId: 'custom_room',
-            roomDimensions: s.dimensions,
+            roomDimensions: nextDimensions,
             textures: {},
             furniture: [],
           };
 
-          const restored = cloneFurniture(previous);
+          const restored = cloneFurniture(previous.furniture);
           let nextSelectedId = s.selectedId;
           if (nextSelectedId && !restored.some((f) => f.id === nextSelectedId)) {
             nextSelectedId = null;
@@ -445,8 +667,12 @@ export const useRoomStore = create<RoomStore>()(
           }
 
           return {
+            dimensions: nextDimensions,
+            wallColor: nextWallColor,
+            floorColor: nextFloorColor,
             manifest: {
               ...baseManifest,
+              roomDimensions: nextDimensions,
               furniture: restored,
             },
             selectedId: nextSelectedId,
@@ -461,16 +687,33 @@ export const useRoomStore = create<RoomStore>()(
           const nextState = s.historyFuture[0];
           const remainingFuture = s.historyFuture.slice(1);
           const currentFurniture = s.manifest?.furniture ?? [];
-          const nextPast = pushPast(s.historyPast, currentFurniture);
+          const hasRoomSnapshot = nextState.dimensions !== undefined;
+          const nextPast = pushPast(
+            s.historyPast,
+            currentFurniture,
+            hasRoomSnapshot
+              ? {
+                  dimensions: s.dimensions,
+                  wallColor: s.wallColor,
+                  floorColor: s.floorColor,
+                }
+              : undefined,
+          );
+
+          const nextDimensions = nextState.dimensions
+            ? cloneDimensions(nextState.dimensions)
+            : s.dimensions;
+          const nextWallColor = nextState.wallColor ?? s.wallColor;
+          const nextFloorColor = nextState.floorColor ?? s.floorColor;
 
           const baseManifest = s.manifest || {
             jobId: 'custom_room',
-            roomDimensions: s.dimensions,
+            roomDimensions: nextDimensions,
             textures: {},
             furniture: [],
           };
 
-          const restored = cloneFurniture(nextState);
+          const restored = cloneFurniture(nextState.furniture);
           let nextSelectedId = s.selectedId;
           if (nextSelectedId && !restored.some((f) => f.id === nextSelectedId)) {
             nextSelectedId = null;
@@ -481,8 +724,12 @@ export const useRoomStore = create<RoomStore>()(
           }
 
           return {
+            dimensions: nextDimensions,
+            wallColor: nextWallColor,
+            floorColor: nextFloorColor,
             manifest: {
               ...baseManifest,
+              roomDimensions: nextDimensions,
               furniture: restored,
             },
             selectedId: nextSelectedId,
@@ -888,6 +1135,9 @@ export const useRoomStore = create<RoomStore>()(
           floorColor: DEFAULT_DIMENSIONS.floorColor || '#c8bfb0',
           cameraMode: '3d',
           photos: [],
+          photoSlots: {},
+          photoWizardOpen: false,
+          activeJobOptions: { detectDoor: true, estimateDimensions: false },
           jobStatus: null,
           detections: [],
           manifest: null,

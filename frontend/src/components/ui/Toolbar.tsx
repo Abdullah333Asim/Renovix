@@ -3,7 +3,6 @@ import { Loader2, RotateCcw } from 'lucide-react';
 import * as THREE from 'three';
 import { GLTFExporter } from 'three/examples/jsm/exporters/GLTFExporter.js';
 import { useRoomStore } from '../../store/roomStore';
-import { generateRoom } from '../../lib/api';
 import { Logo } from './Logo';
 
 interface ToolbarProps {
@@ -12,35 +11,17 @@ interface ToolbarProps {
 
 export function Toolbar({ canvasRef }: ToolbarProps) {
   const {
-    dimensions,
-    photos,
     manifest,
     jobStatus,
     cameraMode,
     setCameraMode,
+    setPhotoWizardOpen,
     clearScene,
     reset,
   } = useRoomStore();
-  const setJobStatus = useRoomStore((s) => s.setJobStatus);
-  const [generating, setGenerating] = useState(false);
   const [exporting, setExporting] = useState(false);
 
   const isRunning = jobStatus !== null && !['idle', 'ready', 'error'].includes(jobStatus.stage);
-  const canGenerate = photos.length >= 1 && !generating;
-
-  const handleGenerate = async () => {
-    try {
-      setGenerating(true);
-      setJobStatus({ jobId: '', stage: 'queued', progress: 0, message: 'Submitting photos…' });
-      const { jobId } = await generateRoom(dimensions, photos);
-      setJobStatus({ jobId, stage: 'queued', progress: 5, message: 'Queued for room reconstruction' });
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Unknown error';
-      setJobStatus({ jobId: '', stage: 'error', progress: 0, message: 'Submission failed', error: message });
-    } finally {
-      setGenerating(false);
-    }
-  };
 
   const handleScreenshot = () => {
     if (!canvasRef?.current) return;
@@ -184,17 +165,15 @@ export function Toolbar({ canvasRef }: ToolbarProps) {
           type="button"
           id="btn-generate"
           className="cmd-btn-primary"
-          disabled={!canGenerate || isRunning}
-          onClick={handleGenerate}
+          disabled={isRunning}
+          onClick={() => setPhotoWizardOpen(true)}
           title={
-            photos.length === 0
-              ? 'Upload at least one room photo in Room Photos'
-              : isRunning
-                ? 'Building room layout…'
-                : 'Generate 3D room from uploaded photos'
+            isRunning
+              ? 'Building room layout…'
+              : 'Open Generate from Photos wizard'
           }
         >
-          {(generating || isRunning) && <Loader2 size={13} className="animate-spin" aria-hidden="true" />}
+          {isRunning && <Loader2 size={13} className="animate-spin" aria-hidden="true" />}
           <span>{isRunning ? 'Building…' : 'Generate from Photos'}</span>
         </button>
       </div>

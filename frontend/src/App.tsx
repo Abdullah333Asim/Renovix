@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { SceneCanvas } from './components/canvas/SceneCanvas';
 import { DimensionPanel } from './components/ui/DimensionPanel';
@@ -6,6 +6,7 @@ import { StatusBar } from './components/ui/StatusBar';
 import { Toolbar } from './components/ui/Toolbar';
 import { FurnitureInspector } from './components/ui/FurnitureInspector';
 import { FurnitureCatalogSidebar } from './components/ui/FurnitureCatalogSidebar';
+import { PhotoWizardModal } from './components/ui/PhotoWizardModal';
 import { Logo } from './components/ui/Logo';
 import { useRoomStore } from './store/roomStore';
 import { useSSE } from './hooks/useSSE';
@@ -68,6 +69,11 @@ function StudioWorkspace() {
   const jobStatus = useRoomStore((s) => s.jobStatus);
   const selectedId = useRoomStore((s) => s.selectedId);
   const manifest = useRoomStore((s) => s.manifest);
+  const photoWizardOpen = useRoomStore((s) => s.photoWizardOpen);
+  const setPhotoWizardOpen = useRoomStore((s) => s.setPhotoWizardOpen);
+  const handleClosePhotoWizard = useCallback(() => {
+    setPhotoWizardOpen(false);
+  }, [setPhotoWizardOpen]);
 
   const [leftDockOpen, setLeftDockOpen] = useState(true);
   const [rightDockOpen, setRightDockOpen] = useState(true);
@@ -121,7 +127,12 @@ function StudioWorkspace() {
         </div>
 
         {/* 3D Viewport Canvas */}
-        <section className="viewport-wrap" id="viewport" aria-label="3D Room Viewport">
+        <section
+          className="viewport-wrap"
+          id="viewport"
+          tabIndex={-1}
+          aria-label="3D Room Viewport"
+        >
           <div className="canvas-container">
             <SceneCanvas canvasRef={canvasRef} />
           </div>
@@ -204,6 +215,10 @@ function StudioWorkspace() {
           </aside>
         </div>
       </main>
+
+      {photoWizardOpen && (
+        <PhotoWizardModal onClose={handleClosePhotoWizard} />
+      )}
     </div>
   );
 }

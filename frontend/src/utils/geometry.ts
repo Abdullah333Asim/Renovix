@@ -202,7 +202,7 @@ export function getRoomWallSegments(roomDims: RoomDimensions): RoomWallSegment[]
     {
       id: 'back',
       key: 'box-back',
-      doorWallKey: 'front',
+      doorWallKey: 'back',
       p1: [-W / 2, -L / 2],
       p2: [W / 2, -L / 2],
       midX: 0,
@@ -220,7 +220,7 @@ export function getRoomWallSegments(roomDims: RoomDimensions): RoomWallSegment[]
     {
       id: 'front',
       key: 'box-front',
-      doorWallKey: 'back',
+      doorWallKey: 'front',
       p1: [W / 2, L / 2],
       p2: [-W / 2, L / 2],
       midX: 0,

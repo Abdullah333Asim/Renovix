@@ -349,7 +349,9 @@ function SceneExporterBridge() {
 function useStudioKeyboardShortcuts() {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector('.fp-modal-backdrop')) return;
+      if (document.querySelector('.fp-modal-backdrop') || document.querySelector('dialog[open]')) {
+        return;
+      }
 
       const active = document.activeElement as HTMLElement | null;
       const tag = active?.tagName;

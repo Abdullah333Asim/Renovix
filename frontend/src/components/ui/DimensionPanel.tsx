@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
+import { Camera } from 'lucide-react';
 import { useRoomStore } from '../../store/roomStore';
 import { FloorplanDrawerModal } from './FloorplanDrawerModal';
-import { PhotoDropzone } from './PhotoDropzone';
 import type { DoorConfig } from '../../types/room';
 
 const FT_TO_M = 0.3048;
@@ -212,6 +212,9 @@ export function DimensionPanel() {
     setWallColor,
     setFloorColor,
     photos,
+    photoSlots,
+    setPhotoWizardOpen,
+    jobStatus,
   } = useRoomStore();
 
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -617,7 +620,30 @@ export function DimensionPanel() {
           </summary>
 
           <div className="accordion-body">
-            <PhotoDropzone />
+            <div className="sidebar-photo-summary">
+              <div className="sidebar-photo-status">
+                <span>
+                  {photos.length > 0
+                    ? `${Object.keys(photoSlots).map((a) => a.charAt(0).toUpperCase() + a.slice(1)).join(', ')}`
+                    : jobStatus?.stage === 'ready'
+                      ? 'Last room built from photos'
+                      : 'No room photos staged'}
+                </span>
+                <span className="sidebar-photo-count">
+                  {photos.length}/{MAX_PHOTOS}
+                </span>
+              </div>
+
+              <button
+                type="button"
+                id="btn-open-photo-wizard"
+                className="sidebar-wizard-btn"
+                onClick={() => setPhotoWizardOpen(true)}
+              >
+                <Camera size={13} aria-hidden="true" />
+                <span>Open Photo Wizard</span>
+              </button>
+            </div>
           </div>
         </details>
       </div>

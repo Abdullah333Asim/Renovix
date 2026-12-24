@@ -271,10 +271,10 @@ export function RoomShell({ dimensions }: RoomShellProps) {
     let doorRot: [number, number, number] = [0, 0, 0];
 
     if (wall === 'front') {
-      doorPos = [position, 0, -L / 2];
+      doorPos = [position, 0, L / 2];
       doorRot = [0, Math.PI, 0];
     } else if (wall === 'back') {
-      doorPos = [position, 0, L / 2];
+      doorPos = [position, 0, -L / 2];
       doorRot = [0, 0, 0];
     } else if (wall === 'left') {
       doorPos = [-W / 2, 0, position];
